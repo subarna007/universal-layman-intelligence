@@ -41,7 +41,7 @@ export class LocalReader implements DocumentReader {
       };
     }
 
-    // jsdom is heavy: load the HTML extractor only for pages that need it.
+    // Load the HTML extractor only for pages that need it.
     const { decodeBody, extractArticle } = await import("@/lib/ingest/web-extract");
     const text = decodeBody(res.body);
     if (HTML_TYPES.includes(res.contentType)) {

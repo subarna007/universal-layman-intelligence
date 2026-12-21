@@ -7,7 +7,7 @@ import type { AIProvider, UnderstandInput } from "@/lib/ai/provider";
 import { getEnv } from "@/lib/env";
 import { AppError, toAppError } from "@/lib/errors";
 import { normalizeUrl } from "@/lib/ingest/normalize";
-import { getReader, type IngestedDocument } from "@/lib/ingest/readers";
+import type { IngestedDocument } from "@/lib/ingest/readers";
 import { fetchYouTubeMeta, type YouTubeMeta } from "@/lib/ingest/youtube-meta";
 import { REPORT_SCHEMA_VERSION } from "@/lib/schemas/report";
 import type { SourceMeta, StreamEvent } from "@/lib/sse";
@@ -85,6 +85,9 @@ export async function runAnalysis(args: AnalyzeArgs, deps: AnalyzeDeps): Promise
       signal,
     });
   } else {
+    // Web readers (and the HTML parser behind them) load only for web links,
+    // so YouTube requests never pull in HTML-parsing code.
+    const { getReader } = await import("@/lib/ingest/readers");
     const read = deps.readDocument ?? ((u: URL, s: AbortSignal) => getReader().read(u, s));
     doc = await read(normalized.url, signal);
     // A hosted reader cannot hand us raw PDF bytes; re-read PDFs locally.

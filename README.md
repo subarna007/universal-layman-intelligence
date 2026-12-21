@@ -54,7 +54,7 @@ flowchart LR
 ### Security
 
 - **SSRF guard.** Only http/https on allow-listed ports, no credentials. Every DNS answer must be public unicast; loopback, private, link-local (including cloud metadata `169.254.169.254`), CGNAT, ULA, IPv4-mapped and NAT64 ranges are blocked. Sockets are **pinned to the validated IP**, which defeats DNS rebinding. Redirects are followed manually and re-validated on every hop. Size and time caps apply while streaming.
-- **Sanitized extraction.** JSDOM never executes scripts. Readability output is sanitized with DOMPurify before Markdown conversion.
+- **Sanitized extraction.** HTML is parsed with linkedom, a pure-JS DOM with no script engine that runs on any serverless platform. Scripts, frames, embedded objects, event handlers and `javascript:`/`data:` URLs are stripped before Readability runs.
 - **Prompt-injection hardening.** Fetched content is passed as delimited data, and the model is told to ignore instructions inside it.
 - **Rate limiting** per IP on `/api/analyze` (fresh generations only; cache hits are free) and `/api/search`. Uses Upstash Redis when configured, otherwise in-memory.
 - **Security headers**, `X-Powered-By` removed, and an HttpOnly, SameSite=Lax history cookie.

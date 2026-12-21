@@ -11,8 +11,8 @@ const nextConfig: NextConfig = {
   output: "standalone",
   poweredByHeader: false,
   reactStrictMode: true,
-  // jsdom and libsql ship native/CommonJS internals that must not be bundled.
-  serverExternalPackages: ["jsdom", "@libsql/client", "libsql"],
+  // libsql ships native bindings that must not be bundled.
+  serverExternalPackages: ["@libsql/client", "libsql"],
   // Migrations are read from disk at runtime; make sure serverless bundles ship them.
   outputFileTracingIncludes: {
     "/api/**": ["./drizzle/**/*"],

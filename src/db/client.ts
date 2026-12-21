@@ -12,13 +12,32 @@ import type { Repositories } from "./repository";
  */
 let ready: Promise<Repositories> | undefined;
 
+const VERCEL_SQLITE_URL = "file:/tmp/app.db";
+
+/**
+ * Vercel's deployment filesystem (/var/task) is read-only; only /tmp is
+ * writable. A local SQLite file outside /tmp would throw SQLITE_READONLY, so
+ * redirect it to /tmp (a per-instance cache). Remote libSQL/Turso and Postgres
+ * URLs are left untouched.
+ */
+export function resolveDatabaseUrl(url: string | undefined, onVercel: boolean): string {
+  const configured = url?.trim() || "file:./data/app.db";
+  if (!onVercel || !configured.startsWith("file:")) return configured;
+  const filePath = configured.slice("file:".length);
+  const inTmp = filePath === "/tmp" || filePath.startsWith("/tmp/");
+  return inTmp ? configured : VERCEL_SQLITE_URL;
+}
+
 export function isPostgresUrl(url: string): boolean {
   return url.startsWith("postgres://") || url.startsWith("postgresql://");
 }
 
 async function open(): Promise<Repositories> {
   const env = getEnv();
-  const url = env.DATABASE_URL;
+  const url = resolveDatabaseUrl(env.DATABASE_URL, Boolean(process.env.VERCEL));
+  if (url !== env.DATABASE_URL) {
+    console.warn(`[db] ${env.DATABASE_URL} is not writable on Vercel; using ${url}. Set a Turso or Postgres DATABASE_URL to keep data.`);
+  }
   const migrationsRoot = path.join(process.cwd(), "drizzle");
 
   if (isPostgresUrl(url)) {
