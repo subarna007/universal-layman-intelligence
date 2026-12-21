@@ -20,13 +20,16 @@ const ServerEnvSchema = z.object({
     emptyToUndefined,
     z
       .string()
-      .default("gemini-3.8-flash,gemini-3.6-flash")
+      .default("gemini-4-hydrogen,gemini-3.8-flash")
       .transform((v) => v.split(",").map((m) => m.trim()).filter(Boolean)),
   ),
   GEMINI_THINKING_LEVEL: z.preprocess(emptyToUndefined, z.enum(["minimal", "low", "medium", "high"]).default("low")),
   VIDEO_MEDIA_RESOLUTION: z.preprocess(emptyToUndefined, z.enum(["low", "medium", "high"]).default("low")),
-  // Per-call ceiling for the Stage A (source understanding) Gemini stream.
-  GEMINI_CALL_TIMEOUT_MS: intWithDefault(180_000),
+  // A model that has not started writing within this many ms is abandoned for the next one.
+  TEXT_ATTEMPT_TIMEOUT_MS: intWithDefault(25_000),
+  VIDEO_ATTEMPT_TIMEOUT_MS: intWithDefault(45_000),
+  // Hard ceiling for one Stage A call once it is writing.
+  GEMINI_CALL_TIMEOUT_MS: intWithDefault(120_000),
   GEMINI_STRUCTURE_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.5-flash-lite")),
   // auto: static (fast) for normal videos, agentic (token-efficient) for long ones.
   VIDEO_PROCESSING: z.preprocess(emptyToUndefined, z.enum(["auto", "agentic", "static"]).default("auto")),
@@ -53,6 +56,9 @@ const ServerEnvSchema = z.object({
   FIRECRAWL_API_KEY: optionalString,
 
   YOUTUBE_API_KEY: optionalString,
+  // Optional Supadata key for cloud-reliable YouTube captions (TRANSCRIPT_API_KEY is an alias).
+  SUPADATA_API_KEY: optionalString,
+  TRANSCRIPT_API_KEY: optionalString,
 
   UPSTASH_REDIS_REST_URL: z.preprocess(emptyToUndefined, z.url().optional()),
   UPSTASH_REDIS_REST_TOKEN: optionalString,

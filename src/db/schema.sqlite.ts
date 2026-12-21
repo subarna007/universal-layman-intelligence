@@ -4,7 +4,7 @@ import type { DeepSearchResult } from "@/lib/schemas/search";
 
 export const SOURCE_KINDS = ["youtube", "web", "pdf"] as const;
 export const REPORT_STATUSES = ["pending", "complete", "failed"] as const;
-export const INGEST_MODES = ["agentic", "static", "fallback", "text"] as const;
+export const INGEST_MODES = ["transcript", "agentic", "static", "fallback", "text"] as const;
 
 export const reports = sqliteTable(
   "reports",

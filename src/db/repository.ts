@@ -4,7 +4,7 @@ import type { DeepSearchResult } from "@/lib/schemas/search";
 
 export type SourceKind = "youtube" | "web" | "pdf";
 export type ReportStatus = "pending" | "complete" | "failed";
-export type IngestMode = "agentic" | "static" | "fallback" | "text";
+export type IngestMode = "transcript" | "agentic" | "static" | "fallback" | "text";
 
 /** A `pending` row older than this is treated as abandoned (crashed request). */
 export const PENDING_STALE_MS = 3 * 60 * 1000;

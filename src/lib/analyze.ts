@@ -9,6 +9,7 @@ import { AppError, toAppError } from "@/lib/errors";
 import { normalizeUrl } from "@/lib/ingest/normalize";
 import type { IngestedDocument } from "@/lib/ingest/readers";
 import { fetchYouTubeMeta, type YouTubeMeta } from "@/lib/ingest/youtube-meta";
+import { fetchTranscript, formatTranscript } from "@/lib/ingest/youtube-transcript";
 import { REPORT_SCHEMA_VERSION } from "@/lib/schemas/report";
 import type { SourceMeta, StreamEvent } from "@/lib/sse";
 
@@ -18,6 +19,7 @@ export interface AnalyzeDeps {
   /** Called only when fresh generation (paid AI work) is about to start. */
   beforeGenerate: () => Promise<void>;
   fetchYouTubeMeta?: typeof fetchYouTubeMeta;
+  fetchTranscript?: typeof fetchTranscript;
   readDocument?: (url: URL, signal: AbortSignal) => Promise<IngestedDocument>;
   now?: () => number;
 }
@@ -44,6 +46,15 @@ function metaFromRow(row: StoredReport, videoId: string | null, startSec: number
     cached,
     ingestMode: row.ingestMode,
   };
+}
+
+/** True for titles that are file hashes or slugs rather than human titles. */
+export function isMachineTitle(title: string): boolean {
+  const t = title.trim();
+  if (!t) return true;
+  if (/^[0-9a-f]{12,}/i.test(t)) return true; // starts with a hash
+  if (/^(paper|document|pdf document|download|file|index)$/i.test(t)) return true;
+  return !/\s/.test(t) && t.length > 24; // one long token, e.g. a slug
 }
 
 /** Replay a stored report as stream events so the UI has one code path. */
@@ -76,11 +87,28 @@ export async function runAnalysis(args: AnalyzeArgs, deps: AnalyzeDeps): Promise
   emit({ type: "status", data: { stage: "ingesting", message: "Fetching the source…" } });
 
   let ytMeta: YouTubeMeta | null = null;
+  let transcript: string | null = null;
   let doc: IngestedDocument | null = null;
   if (normalized.kind === "youtube") {
-    ytMeta = await (deps.fetchYouTubeMeta ?? fetchYouTubeMeta)(normalized.videoId!, {
-      apiKey: env.YOUTUBE_API_KEY,
-      signal,
+    emit({ type: "status", data: { stage: "ingesting", message: "Fetching the video and its captions…" } });
+    // Captions and metadata in parallel: the fast path costs no extra time.
+    const [meta, captions] = await Promise.all([
+      (deps.fetchYouTubeMeta ?? fetchYouTubeMeta)(normalized.videoId!, { apiKey: env.YOUTUBE_API_KEY, signal }),
+      (deps.fetchTranscript ?? fetchTranscript)(normalized.videoId!, {
+        apiKey: env.SUPADATA_API_KEY ?? env.TRANSCRIPT_API_KEY,
+        signal,
+      }).catch(() => null),
+    ]);
+    ytMeta = meta;
+    transcript = captions ? formatTranscript(captions) : null;
+    emit({
+      type: "status",
+      data: {
+        stage: "ingesting",
+        message: transcript
+          ? "Captions found — writing your report…"
+          : "No captions available — Gemini will watch the video (this takes longer)…",
+      },
     });
   } else {
     // Web readers (and the HTML parser behind them) load only for web links,
@@ -95,7 +123,7 @@ export async function runAnalysis(args: AnalyzeArgs, deps: AnalyzeDeps): Promise
   }
 
   const sourceKind = ytMeta ? "youtube" : doc!.kind;
-  const title = ytMeta ? ytMeta.title : doc!.title;
+  let title = ytMeta ? ytMeta.title : doc!.title;
   const author = ytMeta ? ytMeta.author : doc!.kind === "web" ? (doc!.author ?? doc!.siteName) : null;
   const thumbnailUrl = ytMeta ? ytMeta.thumbnailUrl : doc!.kind === "web" ? doc!.leadImage : null;
   const durationSec = ytMeta?.durationSec ?? null;
@@ -142,7 +170,7 @@ export async function runAnalysis(args: AnalyzeArgs, deps: AnalyzeDeps): Promise
 
   try {
     const input: UnderstandInput = ytMeta
-      ? { kind: "youtube", watchUrl: `https://www.youtube.com/watch?v=${normalized.videoId}`, meta: ytMeta }
+      ? { kind: "youtube", watchUrl: `https://www.youtube.com/watch?v=${normalized.videoId}`, meta: ytMeta, transcript }
       : { kind: "document", doc: doc! };
     const result = await runReportPipeline({
       ai: deps.ai,
@@ -153,6 +181,8 @@ export async function runAnalysis(args: AnalyzeArgs, deps: AnalyzeDeps): Promise
       emit,
       signal,
     });
+    // PDFs and some pages have machine-made names ("3f5ee24…-Paper"): use the topic instead.
+    if (isMachineTitle(title)) title = result.report.tldr.subject;
     await deps.repos.reports.complete({
       id: reportId,
       report: result.report,

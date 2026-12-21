@@ -1,4 +1,5 @@
 import type { IngestMode } from "@/db/repository";
+import { AppError } from "@/lib/errors";
 import {
   AudioSchema,
   BreakdownSchema,
@@ -72,7 +73,8 @@ export function mapStageA(out: StageAOutput, opts: { withTimestamps: boolean; du
   const tldr = TldrSchema.parse({
     subject: out.subject,
     pitch: out.pitch,
-    whyItMatters: out.whyItMatters,
+    // Never fail a whole report over an empty "why it matters".
+    whyItMatters: out.whyItMatters.trim() || out.pitch.split(/(?<=[.!?])\s/)[0] || out.subject,
     readingTimeSec: estimateReadingTimeSec(
       out.pitch,
       out.whyItMatters,
@@ -127,12 +129,20 @@ export async function runReportPipeline(args: PipelineArgs): Promise<PipelineRes
       onSubject: (s) =>
         emit({ type: "status", data: { stage: "understanding", message: `Explaining “${s}” in plain English…` } }),
       onPitch: (pitch) => emit({ type: "partial", data: { key: "tldr", pitch } }),
+      onStatus: (message) => emit({ type: "status", data: { stage: "understanding", message } }),
     },
     signal,
   );
 
   const withTimestamps = input.kind === "youtube" && stageA.ingestMode !== "fallback";
-  const mapped = mapStageA(stageA.output, { withTimestamps, durationSec: args.durationSec });
+  let mapped: MappedStageA;
+  try {
+    mapped = mapStageA(stageA.output, { withTimestamps, durationSec: args.durationSec });
+  } catch (e) {
+    // A shape problem in model output is a retryable AI error, never a crash.
+    console.warn("[pipeline] model output failed validation:", e instanceof Error ? e.message.slice(0, 400) : e);
+    throw new AppError("AI_INVALID_OUTPUT", "The AI returned an incomplete report. Please try again.", { cause: e });
+  }
 
   emit({ type: "section", data: { key: "tldr", data: mapped.tldr } });
   emit({ type: "section", data: { key: "breakdown", data: mapped.breakdown } });

@@ -13,7 +13,7 @@ export const SourceMetaSchema = z.object({
   videoId: z.string().nullable(),
   startSec: z.number().int().nullable(),
   cached: z.boolean(),
-  ingestMode: z.enum(["agentic", "static", "fallback", "text"]).nullable(),
+  ingestMode: z.enum(["transcript", "agentic", "static", "fallback", "text"]).nullable(),
 });
 export type SourceMeta = z.infer<typeof SourceMetaSchema>;
 

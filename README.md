@@ -23,10 +23,10 @@ flowchart LR
   C -- yes --> R[Replay report as SSE · no AI cost]
   C -- no --> L[Rate limit per IP]
   L --> K{YouTube?}
-  K -- yes --> Y[oEmbed / Data API metadata]
+  K -- yes --> Y[oEmbed metadata ∥ captions: Supadata → YouTube Innertube]
   K -- no --> S[SSRF guard → DNS-pinned fetch → linkedom + Readability → Markdown / raw PDF]
   Y & S --> CL[Atomic DB claim · stale pending >3 min recovered]
-  CL --> A["One streamed Gemini call (Flash-Lite, low media resolution)<br/>TL;DR · breakdown · jargon · knowledge graph · audio script"]
+  CL --> A["One streamed Gemini call<br/>captions as text (fast) · else the video itself<br/>TL;DR · breakdown · jargon · knowledge graph · audio script"]
   A --> Z[Zod-validated sections → SSE to UI]
   Z --> D[(SQLite · Turso · Postgres)]
   Z --> AU[Browser speech reads the audio script]
@@ -44,11 +44,12 @@ flowchart LR
 
 ### How the report streams
 
-1. One Gemini call reads the source and streams back a single JSON report: TL;DR, timestamped breakdown, jargon, a concept graph and a ~300-word audio script. For YouTube it watches the video by URL: fast static sampling for normal videos, `mediaProcessing: AGENTIC` for long ones. Media resolution is low and thinking is light, for speed.
-2. The TL;DR streams onto the page while it is written; the other sections are validated and sent when the call ends. A malformed graph or audio script is dropped, never fatal.
-3. Gemini calls retry 429/5xx with short backoff, then try each model in `GEMINI_FALLBACK_MODELS`. The browser retries brief overloads automatically (8 s, then 20 s).
-4. Every stream ends with a `done` or `error` event, and the browser treats 45 s of silence (heartbeats included) as a dead connection, so the UI never stays stuck loading.
-5. **Listen** uses the browser's built-in speech (Web Speech API): instant, free, no audio files or extra API calls.
+1. **YouTube is transcript-first.** Captions are fetched in parallel with the video details (Supadata if `SUPADATA_API_KEY` is set, then YouTube's own caption tracks) and sent to Gemini as timestamped text, which typically finishes in a few seconds. Only videos without captions are watched natively (static sampling, agentic for long videos, low media resolution).
+2. One Gemini call reads the source and streams back a single JSON report: TL;DR, timestamped breakdown, jargon, a concept graph and a ~300-word audio script.
+3. The TL;DR streams onto the page while it is written; the other sections are validated and sent when the call ends. A malformed graph or audio script is dropped, never fatal.
+4. **No silent waits.** A model that hasn't started writing within 25 s (text) or 45 s (video) is dropped for the next model in `GEMINI_FALLBACK_MODELS`; a busy (429/5xx) model gets one quick retry first. Every retry and switch is shown live ("Flash-Lite is busy — switching to Gemini 4 Hydrogen…"). The browser retries brief overloads automatically (8 s, then 20 s).
+5. Every stream ends with a `done` or `error` event, and the browser treats 45 s of silence (heartbeats included) as a dead connection, so the UI never stays stuck loading.
+6. **Listen** uses the browser's built-in speech (Web Speech API): instant, free, no audio files or extra API calls.
 
 ### Security
 
@@ -85,10 +86,12 @@ Only `GEMINI_API_KEY` is required. Everything is validated at startup by `src/li
 | `GEMINI_API_KEY` | — | **Required.** Google AI Studio key. |
 | `GEMINI_VIDEO_MODEL` | `gemini-3.5-flash-lite` | Model that watches YouTube videos. Flash-Lite is the fastest. |
 | `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Articles, PDFs and search answers. |
-| `GEMINI_FALLBACK_MODELS` | `gemini-3.8-flash,gemini-3.6-flash` | Tried in order when a model is overloaded (429/5xx) after retries. Must support YouTube video. |
+| `GEMINI_FALLBACK_MODELS` | `gemini-4-hydrogen,gemini-3.8-flash` | Tried in order when a model is busy (429/5xx) or slow to start. Must support YouTube video. |
+| `TEXT_ATTEMPT_TIMEOUT_MS` / `VIDEO_ATTEMPT_TIMEOUT_MS` | `25000` / `45000` | A model that hasn't started writing by then is dropped for the next one. |
+| `SUPADATA_API_KEY` | — | Recommended. Cloud-reliable YouTube captions for the fast transcript path (`TRANSCRIPT_API_KEY` is an alias). |
 | `GEMINI_THINKING_LEVEL` | `low` | `minimal`, `low`, `medium` or `high`. Lower is faster. |
 | `VIDEO_MEDIA_RESOLUTION` | `low` | `low`, `medium` or `high` tokens per video frame. Lower is faster. |
-| `GEMINI_CALL_TIMEOUT_MS` | `180000` | Time limit for one source-understanding call. The whole request stops at 290 s. |
+| `GEMINI_CALL_TIMEOUT_MS` | `120000` | Hard ceiling for one call once it is writing. The whole request stops at 290 s. |
 | `GEMINI_STRUCTURE_MODEL` | `gemini-3.5-flash-lite` | Writes answers from Serper/Brave search snippets. |
 | `VIDEO_PROCESSING` | `auto` | `auto` uses fast static watching for normal videos and token-saving agentic mode for long ones; `agentic` or `static` forces a mode. Each falls back to the other, then to the description. |
 | `LONG_VIDEO_MINUTES` | `20` | In `auto` mode, videos longer than this use agentic mode (needs `YOUTUBE_API_KEY` to know the duration). |
@@ -144,6 +147,7 @@ See [`AGENTS.md`](./AGENTS.md) for architecture rules and extension recipes.
 
 ## Known limits
 
+- Without `SUPADATA_API_KEY`, captions come straight from YouTube, which sometimes refuses cloud servers; those videos use the slower watch-the-video path.
 - Gemini can only watch **public** YouTube videos. Private or unlisted ones fail with a clear message. The free tier allows up to 8 hours of YouTube video per day.
 - If the AI can't watch a video (too long, age- or region-restricted), the engine falls back to the creator's description. That needs `YOUTUBE_API_KEY` and a description of at least 300 characters, and the report is clearly labelled as description-based.
 - Pages that render all their content with JavaScript need `READER_PROVIDER=jina` or `firecrawl`.

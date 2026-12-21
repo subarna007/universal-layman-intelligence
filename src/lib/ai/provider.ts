@@ -6,7 +6,8 @@ import type { Usage } from "./gemini/client";
 import type { StageAOutput } from "./prompts";
 
 export type UnderstandInput =
-  | { kind: "youtube"; watchUrl: string; meta: YouTubeMeta }
+  /** `transcript`: "[MM:SS] text" captions; when present, the fast text path is used. */
+  | { kind: "youtube"; watchUrl: string; meta: YouTubeMeta; transcript: string | null }
   | { kind: "document"; doc: IngestedDocument };
 
 export interface UnderstandCallbacks {
@@ -14,6 +15,8 @@ export interface UnderstandCallbacks {
   onSubject?: (subject: string) => void;
   /** Fired as the TL;DR pitch grows. */
   onPitch?: (pitch: string) => void;
+  /** Live progress for the user: retries, model switches, path changes. */
+  onStatus?: (message: string) => void;
 }
 
 export interface UnderstandResult {

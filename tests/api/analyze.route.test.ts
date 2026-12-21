@@ -274,3 +274,56 @@ describe("POST /api/analyze — timeouts and overload", () => {
     expect((events.at(-1)!.data as { message: string }).message).toMatch(/overloaded/);
   });
 });
+
+describe("POST /api/analyze — transcript-first YouTube", () => {
+  it("fetches captions, passes them to the AI as text and tells the user", async () => {
+    const words = Array.from({ length: 80 }, (_, i) => `w${i}`).join(" ");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.includes("youtubei/v1/player")) {
+          return Response.json({
+            captions: {
+              playerCaptionsTracklistRenderer: {
+                captionTracks: [{ baseUrl: "https://www.youtube.com/api/timedtext?v=x", languageCode: "en" }],
+              },
+            },
+          });
+        }
+        if (url.includes("timedtext")) return Response.json({ events: [{ tStartMs: 0, segs: [{ utf8: words }] }] });
+        return oembedFetch()(input);
+      }),
+    );
+    let received: string | null = null;
+    setAIProviderForTests(
+      fakeAI({
+        understand: async (input, cb, signal) => {
+          if (input.kind === "youtube") received = input.transcript;
+          return fakeAI().ai.understand(input, cb, signal);
+        },
+      }).ai,
+    );
+    const { events } = await readSse(await route.POST(jsonRequest("/api/analyze", { url: VIDEO })));
+    expect(received).toMatch(/^\[00:00\] w0 w1/);
+    const statuses = events.filter((e) => e.type === "status").map((e) => (e.data as { message: string }).message);
+    expect(statuses).toContain("Captions found — writing your report…");
+    expect(events.at(-1)?.type).toBe("done");
+  });
+
+  it("says when it has to watch the video instead", async () => {
+    setAIProviderForTests(fakeAI().ai);
+    const { events } = await readSse(await route.POST(jsonRequest("/api/analyze", { url: VIDEO })));
+    const statuses = events.filter((e) => e.type === "status").map((e) => (e.data as { message: string }).message);
+    expect(statuses.some((m) => m.startsWith("No captions available"))).toBe(true);
+  });
+});
+
+describe("isMachineTitle", () => {
+  it("spots hash and slug titles but keeps human ones", async () => {
+    const { isMachineTitle } = await import("@/lib/analyze");
+    expect(isMachineTitle("3f5ee243547dee91fbd053c1c4a845aa Paper")).toBe(true);
+    expect(isMachineTitle("some_very_long_file_name_without_spaces")).toBe(true);
+    expect(isMachineTitle("Attention Is All You Need")).toBe(false);
+  });
+});

@@ -66,7 +66,10 @@ export async function POST(req: Request): Promise<Response> {
         );
       } catch (e) {
         const err = toAppError(e);
-        if (err.code === "INTERNAL" || err.code === "UPSTREAM_TIMEOUT") console.error("[analyze]", err.code, err.cause ?? err);
+        if (err.code === "INTERNAL" || err.code === "UPSTREAM_TIMEOUT" || err.code === "AI_INVALID_OUTPUT") {
+          const cause = err.cause instanceof Error ? `${err.cause.name}: ${err.cause.message}` : String(err.cause ?? err.message);
+          console.error(`[analyze] ${err.code} for ${body.url}: ${cause.slice(0, 600)}`, err.cause instanceof Error ? err.cause.stack : "");
+        }
         emit({ type: "error", data: err.toJSON() });
       } finally {
         // Never let a stream end without telling the client how it ended.
