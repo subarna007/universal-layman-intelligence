@@ -35,6 +35,9 @@ import {
 
 const STAGE_A_JSON_SCHEMA = toGeminiJsonSchema(StageAOutputSchema);
 
+/** Used only if a model refuses structured output: the same contract, as instructions. */
+const SCHEMA_IN_PROMPT = `Respond with ONE JSON object (no markdown fences) matching this JSON Schema exactly:\n${JSON.stringify(STAGE_A_JSON_SCHEMA)}`;
+
 const MEDIA_RESOLUTION = {
   low: MediaResolution.MEDIA_RESOLUTION_LOW,
   medium: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
@@ -172,7 +175,7 @@ export class GeminiProvider implements AIProvider {
 
     // Each attempt gets its own ceiling so one stuck call can't eat the whole request.
     const isVideo = parts.some((p) => p.fileData?.fileUri?.includes("youtube.com"));
-    const run = async (modelName: string, tuned: boolean) => {
+    const run = async (modelName: string, tuned: boolean, withSchema = true) => {
       let text = "";
       let last: GenerateContentResponse | undefined;
       const callSignal = AbortSignal.any([signal, AbortSignal.timeout(this.env.GEMINI_CALL_TIMEOUT_MS)]);
@@ -180,9 +183,9 @@ export class GeminiProvider implements AIProvider {
         model: modelName,
         contents,
         config: {
-          systemInstruction,
+          systemInstruction: withSchema ? systemInstruction : `${systemInstruction}\n\n${SCHEMA_IN_PROMPT}`,
           responseMimeType: "application/json",
-          responseJsonSchema: STAGE_A_JSON_SCHEMA,
+          ...(withSchema ? { responseJsonSchema: STAGE_A_JSON_SCHEMA } : {}),
           temperature: 0.4,
           abortSignal: callSignal,
           // Speed: fewer tokens per video frame and lighter thinking. Summaries
@@ -211,13 +214,19 @@ export class GeminiProvider implements AIProvider {
 
     // Retry 429/5xx with short backoff, then switch to the fallback model —
     // both only while nothing has been streamed to the user yet.
-    // If a model rejects the speed settings, retry once with its defaults.
+    // If a model rejects the speed settings or the output schema, retry once without them.
     const runTuned = async (m: string) => {
       try {
         return await run(m, true);
       } catch (e) {
-        if (apiStatus(e) === 400 && /thinking|media_resolution|resolution/i.test(describeGeminiError(e)) && !subjectSent) {
-          console.warn(`[gemini] ${m} rejected speed settings; retrying with defaults: ${describeGeminiError(e)}`);
+        if (apiStatus(e) !== 400 || subjectSent) throw e;
+        const reason = describeGeminiError(e);
+        if (/schema|too many states|constraint/i.test(reason)) {
+          console.warn(`[gemini] ${m} rejected the response schema; retrying with it in the prompt: ${reason}`);
+          return run(m, true, false);
+        }
+        if (/thinking|media_resolution|resolution/i.test(reason)) {
+          console.warn(`[gemini] ${m} rejected speed settings; retrying with defaults: ${reason}`);
           return run(m, false);
         }
         throw e;

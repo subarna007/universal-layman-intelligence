@@ -1,6 +1,22 @@
 import { z } from "zod";
 
-const DROP_KEYS = new Set(["$schema", "pattern", "format", "$id"]);
+/**
+ * Keywords removed before sending a schema to Gemini. Length and count limits
+ * multiply the constrained-decoding state space ("too many states for
+ * serving", especially on Flash-Lite); our Zod schemas clamp those after
+ * parsing instead, and the field descriptions still tell the model the sizes.
+ */
+const DROP_KEYS = new Set([
+  "$schema",
+  "$id",
+  "pattern",
+  "format",
+  "maxLength",
+  "minLength",
+  "maxItems",
+  "minItems",
+  "additionalProperties",
+]);
 const SAFE_INT = 9007199254740991;
 
 /**

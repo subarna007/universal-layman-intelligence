@@ -79,6 +79,7 @@ describe("Stage A model contract", () => {
     const json = JSON.stringify(schema);
     expect(json).not.toContain("$schema");
     expect(json).not.toContain('"pattern"');
+    expect(json).not.toMatch(/maxLength|minLength|maxItems|minItems/);
     expect(json).not.toContain("9007199254740991");
     expect(Object.keys(schema.properties)[0]).toBe("subject");
     expect(schema.required).toContain("terms");
