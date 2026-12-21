@@ -1,5 +1,5 @@
 import { AppError } from "@/lib/errors";
-import { decodeBody, extractArticle, truncateMarkdown } from "@/lib/ingest/web-extract";
+import { truncateMarkdown } from "@/lib/ingest/markdown";
 import { safeFetch } from "@/lib/ingest/ssrf";
 import type { DocumentReader, IngestedDocument } from "./types";
 
@@ -41,6 +41,8 @@ export class LocalReader implements DocumentReader {
       };
     }
 
+    // jsdom is heavy: load the HTML extractor only for pages that need it.
+    const { decodeBody, extractArticle } = await import("@/lib/ingest/web-extract");
     const text = decodeBody(res.body);
     if (HTML_TYPES.includes(res.contentType)) {
       const a = extractArticle(text, finalUrl);

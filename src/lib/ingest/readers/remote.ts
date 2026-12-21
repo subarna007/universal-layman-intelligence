@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { AppError } from "@/lib/errors";
 import { validateUrl } from "@/lib/ingest/ssrf";
-import { truncateMarkdown } from "@/lib/ingest/web-extract";
+import { truncateMarkdown } from "@/lib/ingest/markdown";
 import type { DocumentReader, IngestedDocument } from "./types";
 
 /**

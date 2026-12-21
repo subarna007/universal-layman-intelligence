@@ -63,7 +63,7 @@ flowchart LR
 
 ## Quickstart
 
-Requirements: **Node.js ≥ 20.9** (22 recommended).
+Requirements: **Node.js 22** (the HTML reader needs Node 22.12 or newer).
 
 ```bash
 git clone https://github.com/subarna007/universal-layman-intelligence.git

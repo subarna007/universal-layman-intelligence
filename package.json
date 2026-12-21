@@ -6,7 +6,7 @@
   "description": "Paste any YouTube or web URL and get a streaming, plain-English Layman Intelligence Report with Past/Present/Future context, a jargon decoder and a deep-dive search engine.",
   "license": "MIT",
   "engines": {
-    "node": ">=20.9.0"
+    "node": "22.x"
   },
   "scripts": {
     "dev": "next dev --turbopack",
