@@ -130,3 +130,17 @@ describe("describeGeminiError", () => {
     expect(describeGeminiError(new Error("fetch https://x?key=SECRET123 failed"))).toBe("fetch https://x?key=REDACTED failed");
   });
 });
+
+describe("buildYouTubePart", () => {
+  it("sets a mime type whenever media processing is set, and omits processing for static", async () => {
+    const { buildYouTubePart } = await import("@/lib/ai/gemini/provider");
+    const url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    expect(buildYouTubePart(url, "agentic")).toEqual({
+      fileData: { fileUri: url, mimeType: "video/mp4" },
+      mediaProcessing: "AGENTIC",
+    });
+    const staticPart = buildYouTubePart(url, "static");
+    expect(staticPart).toEqual({ fileData: { fileUri: url } });
+    expect(staticPart).not.toHaveProperty("mediaProcessing");
+  });
+});

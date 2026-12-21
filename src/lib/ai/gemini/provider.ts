@@ -110,12 +110,12 @@ export class GeminiProvider implements AIProvider {
 
     const { watchUrl, meta } = input;
     const model = this.env.GEMINI_VIDEO_MODEL;
-    const videoPart = (mode: MediaProcessing): Part => ({ fileData: { fileUri: watchUrl }, mediaProcessing: mode });
+    const videoPart = (mode: "agentic" | "static"): Part => buildYouTubePart(watchUrl, mode);
     const userText: Part = { text: stageAUserPrompt(meta.title) };
     const system = stageASystemPrompt("youtube");
 
-    const tryMode = async (mode: MediaProcessing, ingest: "agentic" | "static") =>
-      this.streamStageA(model, system, [videoPart(mode), userText], ingest, cb, signal);
+    const tryMode = async (mode: "agentic" | "static") =>
+      this.streamStageA(model, system, [videoPart(mode), userText], mode, cb, signal);
 
     // 1) Agentic → 2) static frame sampling → 3) metadata-only fallback.
     const wantAgentic = this.env.VIDEO_PROCESSING === "agentic";
@@ -126,13 +126,13 @@ export class GeminiProvider implements AIProvider {
       console.warn(`[video] ${mode} ingestion failed for ${watchUrl} on ${model}: ${reason}`);
     };
     try {
-      return await tryMode(wantAgentic ? MediaProcessing.AGENTIC : MediaProcessing.STATIC, wantAgentic ? "agentic" : "static");
+      return await tryMode(wantAgentic ? "agentic" : "static");
     } catch (first) {
       note(wantAgentic ? "agentic" : "static", first);
       if (signal.aborted || !isVideoInputFailure(first)) throw toGeminiAppError(first, model);
       if (wantAgentic) {
         try {
-          return await tryMode(MediaProcessing.STATIC, "static");
+          return await tryMode("static");
         } catch (second) {
           note("static", second);
           if (signal.aborted || !isVideoInputFailure(second)) throw toGeminiAppError(second, model);
@@ -327,6 +327,19 @@ export class GeminiProvider implements AIProvider {
     });
     return responseText(res).trim();
   }
+}
+
+/**
+ * The video part for a public YouTube URL.
+ * - Agentic: Gemini requires a mime type whenever `mediaProcessing` is set
+ *   ("mime_type must be set when media_processing is specified").
+ * - Static: omit `mediaProcessing` entirely so Gemini uses its default
+ *   YouTube ingestion, which needs only the URL.
+ */
+export function buildYouTubePart(watchUrl: string, mode: "agentic" | "static"): Part {
+  return mode === "agentic"
+    ? { fileData: { fileUri: watchUrl, mimeType: "video/mp4" }, mediaProcessing: MediaProcessing.AGENTIC }
+    : { fileData: { fileUri: watchUrl } };
 }
 
 /** Short, key-free summary of a Gemini failure for logs and user messages. */
