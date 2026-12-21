@@ -13,6 +13,11 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   // jsdom and libsql ship native/CommonJS internals that must not be bundled.
   serverExternalPackages: ["jsdom", "@libsql/client", "libsql"],
+  // Migrations are read from disk at runtime; make sure serverless bundles ship them.
+  outputFileTracingIncludes: {
+    "/api/**": ["./drizzle/**/*"],
+    "/r/**": ["./drizzle/**/*"],
+  },
   images: {
     remotePatterns: [
       { protocol: "https", hostname: "i.ytimg.com" },

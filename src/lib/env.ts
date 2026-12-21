@@ -17,7 +17,12 @@ const ServerEnvSchema = z.object({
   GEMINI_STRUCTURE_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.5-flash-lite")),
   VIDEO_PROCESSING: z.preprocess(emptyToUndefined, z.enum(["agentic", "static"]).default("agentic")),
 
-  DATABASE_URL: z.preprocess(emptyToUndefined, z.string().default("file:./data/app.db")),
+  // On Vercel only /tmp is writable: default there to a per-instance SQLite cache.
+  // Set a Turso or Postgres URL for durable, shared storage.
+  DATABASE_URL: z.preprocess(
+    emptyToUndefined,
+    z.string().default(process.env.VERCEL ? "file:/tmp/app.db" : "file:./data/app.db"),
+  ),
   DATABASE_AUTH_TOKEN: optionalString,
 
   SEARCH_PROVIDER: z.preprocess(
