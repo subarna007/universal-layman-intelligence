@@ -119,23 +119,32 @@ export class GeminiProvider implements AIProvider {
 
     // 1) Agentic → 2) static frame sampling → 3) metadata-only fallback.
     const wantAgentic = this.env.VIDEO_PROCESSING === "agentic";
+    const failures: string[] = [];
+    const note = (mode: string, e: unknown) => {
+      const reason = describeGeminiError(e);
+      failures.push(`${mode}: ${reason}`);
+      console.warn(`[video] ${mode} ingestion failed for ${watchUrl} on ${model}: ${reason}`);
+    };
     try {
       return await tryMode(wantAgentic ? MediaProcessing.AGENTIC : MediaProcessing.STATIC, wantAgentic ? "agentic" : "static");
     } catch (first) {
+      note(wantAgentic ? "agentic" : "static", first);
       if (signal.aborted || !isVideoInputFailure(first)) throw toGeminiAppError(first, model);
       if (wantAgentic) {
         try {
           return await tryMode(MediaProcessing.STATIC, "static");
         } catch (second) {
+          note("static", second);
           if (signal.aborted || !isVideoInputFailure(second)) throw toGeminiAppError(second, model);
         }
       }
     }
 
     if ((meta.description?.length ?? 0) < MIN_FALLBACK_DESCRIPTION) {
+      const lastReason = failures.at(-1)?.split(": ").slice(1).join(": ");
       throw new AppError(
         "VIDEO_UNAVAILABLE",
-        "The AI couldn't watch this video (it may be too long, age-restricted or region-locked) and there isn't enough description text to analyze instead.",
+        `The AI couldn't watch this video${lastReason ? ` (Gemini said: ${lastReason})` : ""}, and there isn't enough description text to analyze instead. Setting YOUTUBE_API_KEY enables a description-based fallback.`,
       );
     }
     const fallbackText = `Video title: ${meta.title}\nChannel: ${meta.author ?? "unknown"}\n\nCreator's description:\n<source>\n${meta.description}\n</source>`;
@@ -318,6 +327,18 @@ export class GeminiProvider implements AIProvider {
     });
     return responseText(res).trim();
   }
+}
+
+/** Short, key-free summary of a Gemini failure for logs and user messages. */
+export function describeGeminiError(e: unknown): string {
+  const status = apiStatus(e);
+  let message = e instanceof Error ? e.message : String(e);
+  // The SDK often embeds the API's JSON error body; prefer its message field.
+  const embedded = /"message"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(message);
+  if (embedded?.[1]) message = embedded[1].replace(/\\n/g, " ");
+  if (e instanceof AppError) message = `${e.code}: ${e.message}`;
+  message = message.replace(/key=[^&\s"]+/gi, "key=REDACTED").replace(/\s+/g, " ").trim().slice(0, 240);
+  return status ? `${status} ${message}` : message;
 }
 
 /** Errors that mean "this video couldn't be ingested this way", worth a fallback. */

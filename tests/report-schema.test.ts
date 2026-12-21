@@ -118,3 +118,15 @@ describe("Stage A model contract", () => {
     expect(breakdown.sections.every((s) => s.timestamp === null)).toBe(true);
   });
 });
+
+describe("describeGeminiError", () => {
+  it("extracts the API message, keeps the status and redacts keys", async () => {
+    const { describeGeminiError } = await import("@/lib/ai/gemini/provider");
+    const err = Object.assign(
+      new Error('got status: 400 Bad Request. {"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}'),
+      { status: 400 },
+    );
+    expect(describeGeminiError(err)).toBe("400 Request contains an invalid argument.");
+    expect(describeGeminiError(new Error("fetch https://x?key=SECRET123 failed"))).toBe("fetch https://x?key=REDACTED failed");
+  });
+});
