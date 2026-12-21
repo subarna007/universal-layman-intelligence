@@ -11,7 +11,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: { default: "Layman Intelligence — understand anything", template: "%s · Layman Intelligence" },
   description:
-    "Paste any YouTube video or web link and get a plain-English report: the 30-second version, a jargon decoder, past-present-future context and blind spots.",
+    "Paste any YouTube video or web link and get a plain-English report: the 30-second version, a two-minute listen, a knowledge graph and a jargon decoder.",
 };
 
 export const viewport: Viewport = {

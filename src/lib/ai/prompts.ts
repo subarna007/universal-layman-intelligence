@@ -1,15 +1,8 @@
 import { z } from "zod";
-import {
-  BlindSpotKindSchema,
-  ConfidenceSchema,
-  JargonTermSchema,
-  list,
-  SeveritySchema,
-  text,
-} from "@/lib/schemas/report";
+import { JargonTermSchema, list, text } from "@/lib/schemas/report";
 
 /** Bump when prompts change materially, for traceability in logs. */
-export const PROMPT_VERSION = "2026-12-21.1";
+export const PROMPT_VERSION = "2026-12-21.2";
 
 /* ------------------------------------------------------------------------ */
 /* Stage A — source understanding (model-facing output)                      */
@@ -38,8 +31,34 @@ export const StageAOutputSchema = z.object({
     12,
     1,
   ).describe("The core breakdown in source order, 3-8 sections."),
-  terms: list(JargonTermSchema, 20).describe(
-    "Technical terms, acronyms and insider phrases the source uses, most important first. Each with a one-sentence plain meaning, a real-world analogy and a search query.",
+  terms: list(JargonTermSchema, 12).describe(
+    "Up to 8 technical terms, acronyms or insider phrases the source uses, most important first. Each with a one-sentence plain meaning, a real-world analogy and a search query.",
+  ),
+  graph: z
+    .object({
+      nodes: list(
+        z.object({
+          id: z.string().describe("Short lowercase-kebab id, e.g. 'core-idea'."),
+          label: text(48).describe("2-5 word concept name."),
+          detail: text(200).describe("One plain sentence about this concept in the source."),
+        }),
+        10,
+        2,
+      ),
+      edges: list(
+        z.object({
+          from: z.string(),
+          to: z.string(),
+          label: text(48).describe("Short verb phrase, e.g. 'causes', 'is part of', 'solves'."),
+        }),
+        16,
+      ),
+    })
+    .describe(
+      "A concept map of the source: 5-8 nodes. The FIRST node is the core subject; the rest are the key ideas, people or things it discusses. Edges say how they connect.",
+    ),
+  audioScript: text(2600, 200).describe(
+    "A spoken explainer of about 280-320 words (about 2 minutes aloud). Warm, conversational, plain English, written to be heard: short sentences, no lists, no markdown, no timestamps, no URLs. Open with what the source is about, walk through its main points in order, and end with the one thing to remember.",
   ),
 });
 export type StageAOutput = z.infer<typeof StageAOutputSchema>;
@@ -78,80 +97,6 @@ Produce the Layman Intelligence Report fields for this source. Start with "subje
 export function wrapMarkdownSource(title: string, url: string, markdown: string): string {
   return `<source url="${url.replace(/"/g, "%22")}" title="${title.replace(/"/g, "'")}">\n${markdown}\n</source>`;
 }
-
-/* ------------------------------------------------------------------------ */
-/* Stage B — grounded context                                                */
-/* ------------------------------------------------------------------------ */
-
-const ModelEraSchema = z.object({
-  headline: text(120),
-  narrative: text(900),
-  keyFacts: list(text(200), 5),
-  timeframe: text(40).describe("A short time label such as '1990s-2017', '2026' or '2027-2030'."),
-});
-
-export const TimelineOutputSchema = z.object({
-  topic: text(120),
-  past: ModelEraSchema.describe("How it used to work: the historical baseline before today's approach."),
-  present: ModelEraSchema.describe("Where it stands today, as covered by the source and confirmed by current reporting."),
-  future: ModelEraSchema.extend({ confidence: ConfidenceSchema }).describe(
-    "Where it is heading next: emerging trends and the realistic outlook.",
-  ),
-});
-export type TimelineOutput = z.infer<typeof TimelineOutputSchema>;
-
-export const BlindSpotsOutputSchema = z.object({
-  items: list(
-    z.object({
-      kind: BlindSpotKindSchema,
-      point: text(400).describe("What was skipped, oversimplified or contested, in plain English."),
-      severity: SeveritySchema,
-    }),
-    8,
-  ),
-});
-export type BlindSpotsOutput = z.infer<typeof BlindSpotsOutputSchema>;
-
-export interface SourceContext {
-  title: string;
-  subject: string;
-  url: string;
-}
-
-function contextBlock(ctx: SourceContext): string {
-  return `Source title: "${ctx.title}"
-Core subject: "${ctx.subject}"
-Source URL: ${ctx.url}`;
-}
-
-export function timelineResearchPrompt(ctx: SourceContext, today: string): string {
-  return `Today is ${today}. Use Google Search to research this subject and write a plain-English
-"Past -> Present -> Future" comparison that stays tightly about what this specific source discusses.
-
-${contextBlock(ctx)}
-
-Cover, in plain English for a non-expert:
-1. PAST: how this used to work (the historical baseline), with rough dates.
-2. PRESENT: where it stands today, as of ${today}. Prefer facts confirmed by recent sources.
-3. FUTURE: where it is heading next, with a frank view on how certain that is.
-Include concrete facts and dates. Do not speculate beyond what sources support.`;
-}
-
-export function blindSpotsResearchPrompt(ctx: SourceContext, digest: string, today: string): string {
-  return `Today is ${today}. Use Google Search to check this source for blind spots.
-
-${contextBlock(ctx)}
-
-What the source says (summary):
-${digest}
-
-Identify, in plain English: important things it omitted, claims it oversimplified, credible opposing viewpoints
-or counter-evidence, signs of bias or a commercial angle, and anything that is now outdated.
-Only list points supported by real sources. If the source is solid, say so and list fewer points.`;
-}
-
-export const STRUCTURE_SYSTEM_PROMPT = `You convert research notes into JSON that matches the given schema exactly.
-Use only information present in the notes. Keep the language plain and friendly. No markdown fences.`;
 
 export function answerPrompt(query: string, context: string | undefined, today: string): string {
   return `Today is ${today}. Answer this question for a curious non-expert, using Google Search.

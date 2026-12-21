@@ -1,24 +1,17 @@
 import "server-only";
-import { MediaProcessing, type Content, type GenerateContentResponse, type Part } from "@google/genai";
+import { MediaProcessing, MediaResolution, ThinkingLevel, type Content, type GenerateContentResponse, type Part } from "@google/genai";
 import { Allow, parse as parsePartialJson } from "partial-json";
-import type { z } from "zod";
 import { getEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
 import { toGeminiJsonSchema } from "@/lib/ai/json-schema";
 import { withRetry } from "@/lib/retry";
 import {
   answerPrompt,
-  blindSpotsResearchPrompt,
-  BlindSpotsOutputSchema,
-  STRUCTURE_SYSTEM_PROMPT,
   StageAOutputSchema,
   stageASystemPrompt,
   stageAUserPrompt,
   synthesizeFromSnippetsPrompt,
-  timelineResearchPrompt,
-  TimelineOutputSchema,
   wrapMarkdownSource,
-  type SourceContext,
   type StageAOutput,
 } from "@/lib/ai/prompts";
 import type {
@@ -29,7 +22,6 @@ import type {
   UnderstandResult,
 } from "@/lib/ai/provider";
 import {
-  addUsage,
   apiStatus,
   geminiRetry,
   getGemini,
@@ -39,10 +31,22 @@ import {
   responseText,
   toGeminiAppError,
   usageOf,
-  type Usage,
 } from "./client";
 
 const STAGE_A_JSON_SCHEMA = toGeminiJsonSchema(StageAOutputSchema);
+
+const MEDIA_RESOLUTION = {
+  low: MediaResolution.MEDIA_RESOLUTION_LOW,
+  medium: MediaResolution.MEDIA_RESOLUTION_MEDIUM,
+  high: MediaResolution.MEDIA_RESOLUTION_HIGH,
+} as const;
+
+const THINKING_LEVEL = {
+  minimal: ThinkingLevel.MINIMAL,
+  low: ThinkingLevel.LOW,
+  medium: ThinkingLevel.MEDIUM,
+  high: ThinkingLevel.HIGH,
+} as const;
 const MIN_FALLBACK_DESCRIPTION = 300;
 
 function today(): string {
@@ -167,7 +171,8 @@ export class GeminiProvider implements AIProvider {
     let lastPitchLen = 0;
 
     // Each attempt gets its own ceiling so one stuck call can't eat the whole request.
-    const run = async (modelName: string) => {
+    const isVideo = parts.some((p) => p.fileData?.fileUri?.includes("youtube.com"));
+    const run = async (modelName: string, tuned: boolean) => {
       let text = "";
       let last: GenerateContentResponse | undefined;
       const callSignal = AbortSignal.any([signal, AbortSignal.timeout(this.env.GEMINI_CALL_TIMEOUT_MS)]);
@@ -180,6 +185,10 @@ export class GeminiProvider implements AIProvider {
           responseJsonSchema: STAGE_A_JSON_SCHEMA,
           temperature: 0.4,
           abortSignal: callSignal,
+          // Speed: fewer tokens per video frame and lighter thinking. Summaries
+          // need what is said and shown, not fine pixel detail.
+          ...(tuned && isVideo ? { mediaResolution: MEDIA_RESOLUTION[this.env.VIDEO_MEDIA_RESOLUTION] } : {}),
+          ...(tuned ? { thinkingConfig: { thinkingLevel: THINKING_LEVEL[this.env.GEMINI_THINKING_LEVEL] } } : {}),
         },
       });
       for await (const chunk of stream) {
@@ -202,16 +211,28 @@ export class GeminiProvider implements AIProvider {
 
     // Retry 429/5xx with short backoff, then switch to the fallback model —
     // both only while nothing has been streamed to the user yet.
+    // If a model rejects the speed settings, retry once with its defaults.
+    const runTuned = async (m: string) => {
+      try {
+        return await run(m, true);
+      } catch (e) {
+        if (apiStatus(e) === 400 && /thinking|media_resolution|resolution/i.test(describeGeminiError(e)) && !subjectSent) {
+          console.warn(`[gemini] ${m} rejected speed settings; retrying with defaults: ${describeGeminiError(e)}`);
+          return run(m, false);
+        }
+        throw e;
+      }
+    };
     let modelUsed = model;
     const { text, last } = await runWithModelFallback(
       model,
-      this.env.GEMINI_FALLBACK_MODEL,
+      this.env.GEMINI_FALLBACK_MODELS,
       (m) => {
         modelUsed = m;
-        return withRetry(() => run(m), {
+        return withRetry(() => runTuned(m), {
           attempts: 3,
-          baseDelayMs: 1_000,
-          maxDelayMs: 4_000,
+          baseDelayMs: 1_500,
+          maxDelayMs: 6_000,
           signal,
           shouldRetry: (e) => !subjectSent && isRetryableGeminiError(e) && !isTimeout(e),
         });
@@ -228,82 +249,10 @@ export class GeminiProvider implements AIProvider {
   private withFallback<T>(primary: string, signal: AbortSignal, call: (model: string) => Promise<T>): Promise<T> {
     return runWithModelFallback(
       primary,
-      this.env.GEMINI_FALLBACK_MODEL,
+      this.env.GEMINI_FALLBACK_MODELS,
       (m) => geminiRetry(() => call(m), signal),
       () => !signal.aborted,
     );
-  }
-
-  /** Grounded research call followed by a cheap structuring call. */
-  private async groundedStructured<S extends z.ZodType>(
-    prompt: string,
-    schema: S,
-    signal: AbortSignal,
-    maxSources: number,
-  ): Promise<GroundedResult<z.infer<S>>> {
-    const ai = getGemini();
-    const researchModel = this.env.GEMINI_TEXT_MODEL;
-    const research = await this.withFallback(researchModel, signal, (m) =>
-        ai.models.generateContent({
-          model: m,
-          contents: [{ role: "user", parts: [{ text: prompt }] }],
-          config: { tools: [{ googleSearch: {} }], temperature: 0.3, abortSignal: signal },
-        }),
-    ).catch((e: unknown) => {
-      throw toGeminiAppError(e, researchModel);
-    });
-    const notes = responseText(research);
-    if (!notes.trim()) throw new AppError("AI_INVALID_OUTPUT", "The research step returned nothing.");
-
-    const structured = await this.structure(notes, schema, signal);
-    return {
-      output: structured.output,
-      sources: groundingSources(research, maxSources),
-      usage: addUsage(usageOf(research), structured.usage),
-    };
-  }
-
-  private async structure<S extends z.ZodType>(
-    notes: string,
-    schema: S,
-    signal: AbortSignal,
-  ): Promise<{ output: z.infer<S>; usage: Usage }> {
-    const ai = getGemini();
-    const model = this.env.GEMINI_STRUCTURE_MODEL;
-    const res = await this.withFallback(model, signal, (m) =>
-        ai.models.generateContent({
-          model: m,
-          contents: [{ role: "user", parts: [{ text: `Research notes:\n${notes}` }] }],
-          config: {
-            systemInstruction: STRUCTURE_SYSTEM_PROMPT,
-            responseMimeType: "application/json",
-            responseJsonSchema: toGeminiJsonSchema(schema),
-            temperature: 0.1,
-            abortSignal: signal,
-          },
-        }),
-    ).catch((e: unknown) => {
-      throw toGeminiAppError(e, model);
-    });
-    let json: unknown;
-    try {
-      json = JSON.parse(responseText(res));
-    } catch (e) {
-      throw new AppError("AI_INVALID_OUTPUT", "The AI returned malformed research.", { cause: e });
-    }
-    const parsed = schema.safeParse(json);
-    if (!parsed.success) {
-      throw new AppError("AI_INVALID_OUTPUT", "The AI returned research in the wrong shape.", { cause: parsed.error });
-    }
-    return { output: parsed.data as z.infer<S>, usage: usageOf(res) };
-  }
-
-  researchTimeline(ctx: SourceContext, signal: AbortSignal) {
-    return this.groundedStructured(timelineResearchPrompt(ctx, today()), TimelineOutputSchema, signal, 10);
-  }
-
-  researchBlindSpots(ctx: SourceContext, digest: string, signal: AbortSignal) {
-    return this.groundedStructured(blindSpotsResearchPrompt(ctx, digest, today()), BlindSpotsOutputSchema, signal, 8);
   }
 
   async answer(query: string, context: string | undefined, signal: AbortSignal): Promise<GroundedResult<string>> {

@@ -21,7 +21,6 @@ export interface ReportStreamState {
   stageMessage: string | null;
   partialPitch: string | null;
   sections: Sections;
-  sectionErrors: Partial<Record<"timeline" | "blindSpots", string>>;
   error: StreamError | null;
   cached: boolean;
 }
@@ -39,7 +38,6 @@ export const initialStreamState: ReportStreamState = {
   stageMessage: null,
   partialPitch: null,
   sections: {},
-  sectionErrors: {},
   error: null,
   cached: false,
 };
@@ -59,12 +57,8 @@ export function reportStreamReducer(state: ReportStreamState, action: Action): R
           tldr: r.tldr,
           breakdown: r.breakdown,
           jargon: r.jargon,
-          ...(r.timeline ? { timeline: r.timeline } : {}),
-          ...(r.blindSpots ? { blindSpots: r.blindSpots } : {}),
-        },
-        sectionErrors: {
-          ...(r.timeline ? {} : { timeline: "Context research wasn't available for this report." }),
-          ...(r.blindSpots ? {} : { blindSpots: "The blind-spot check wasn't available for this report." }),
+          ...(r.graph ? { graph: r.graph } : {}),
+          ...(r.audio ? { audio: r.audio } : {}),
         },
       };
     }
@@ -93,8 +87,6 @@ export function reportStreamReducer(state: ReportStreamState, action: Action): R
           return { ...state, partialPitch: e.data.pitch };
         case "section":
           return { ...state, sections: { ...state.sections, [e.data.key]: e.data.data } };
-        case "sectionError":
-          return { ...state, sectionErrors: { ...state.sectionErrors, [e.data.key]: e.data.message } };
         case "error":
           return { ...state, phase: "error", error: e.data, stageMessage: null };
         case "done":

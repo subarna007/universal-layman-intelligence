@@ -1,30 +1,29 @@
 import type { IngestMode } from "@/db/repository";
-import { toAppError } from "@/lib/errors";
 import {
-  BlindSpotsSchema,
+  AudioSchema,
   BreakdownSchema,
   estimateReadingTimeSec,
+  estimateSpeechSec,
+  GraphSchema,
   JargonSchema,
   REPORT_SCHEMA_VERSION,
-  TimelineSchema,
   TldrSchema,
   toTimestamp,
-  type BlindSpots,
+  type Audio,
   type Breakdown,
+  type Graph,
   type Jargon,
   type LaymanReport,
-  type Timeline,
   type Tldr,
 } from "@/lib/schemas/report";
 import type { StreamEvent } from "@/lib/sse";
-import { addUsage, type Usage } from "./gemini/client";
-import type { SourceContext, StageAOutput, TimelineOutput } from "./prompts";
-import type { AIProvider, GroundedResult, UnderstandInput } from "./provider";
+import type { Usage } from "./gemini/client";
+import type { StageAOutput } from "./prompts";
+import type { AIProvider, UnderstandInput } from "./provider";
 
 export interface PipelineArgs {
   ai: AIProvider;
   input: UnderstandInput;
-  /** Already-fetched page/video title: passed to Stage B to keep it grounded. */
   title: string;
   url: string;
   durationSec: number | null;
@@ -39,17 +38,37 @@ export interface PipelineResult {
   usage: Usage;
 }
 
-type Settled<T> = { ok: true; value: T } | { ok: false; error: unknown };
-const settle = <T>(p: Promise<T>): Promise<Settled<T>> =>
-  p.then(
-    (value) => ({ ok: true as const, value }),
-    (error: unknown) => ({ ok: false as const, error }),
-  );
+export interface MappedStageA {
+  tldr: Tldr;
+  breakdown: Breakdown;
+  jargon: Jargon;
+  graph: Graph | null;
+  audio: Audio | null;
+}
 
-export function mapStageA(
-  out: StageAOutput,
-  opts: { withTimestamps: boolean; durationSec: number | null },
-): { tldr: Tldr; breakdown: Breakdown; jargon: Jargon } {
+const slug = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40) || "node";
+
+/** Normalise model-written node ids so edges still resolve. */
+function normaliseGraph(raw: StageAOutput["graph"]): unknown {
+  const idMap = new Map<string, string>();
+  const used = new Set<string>();
+  const nodes = raw.nodes.map((n, i) => {
+    let id = slug(n.id || n.label);
+    while (used.has(id)) id = `${id.slice(0, 36)}-${i}`;
+    used.add(id);
+    idMap.set(n.id, id);
+    return { id, label: n.label, detail: n.detail };
+  });
+  const edges = raw.edges.map((e) => ({ from: idMap.get(e.from) ?? slug(e.from), to: idMap.get(e.to) ?? slug(e.to), label: e.label }));
+  return { nodes, edges };
+}
+
+export function mapStageA(out: StageAOutput, opts: { withTimestamps: boolean; durationSec: number | null }): MappedStageA {
   const tldr = TldrSchema.parse({
     subject: out.subject,
     pitch: out.pitch,
@@ -83,98 +102,49 @@ export function mapStageA(
     return true;
   });
   const jargon = JargonSchema.parse({ terms });
-  return { tldr, breakdown, jargon };
-}
 
-export function digestOf(breakdown: Breakdown, max = 6000): string {
-  return breakdown.sections
-    .map((s) => `- ${s.heading}: ${s.summary}`)
-    .join("\n")
-    .slice(0, max);
+  // Graph and audio are enhancements: a malformed one is dropped, never fatal.
+  const graphParsed = GraphSchema.safeParse(normaliseGraph(out.graph));
+  const graph = graphParsed.success && graphParsed.data.nodes.length >= 2 ? graphParsed.data : null;
+  const script = out.audioScript.replace(/[*_#`>]/g, "").replace(/\s+/g, " ").trim();
+  const audioParsed = AudioSchema.safeParse({ script, durationSec: estimateSpeechSec(script) });
+  const audio = audioParsed.success ? audioParsed.data : null;
+
+  return { tldr, breakdown, jargon, graph, audio };
 }
 
 /**
- * Stage A streams the source understanding. The moment a complete `subject`
- * appears, Stage B's timeline research starts in parallel. Blind-spot research
- * needs the full breakdown, so it starts as soon as Stage A finishes.
- * Stage B failures degrade gracefully to a `sectionError` event.
+ * One streamed Gemini call produces the whole report. The TL;DR streams in as
+ * it is written; the remaining sections are validated and sent when it ends.
  */
 export async function runReportPipeline(args: PipelineArgs): Promise<PipelineResult> {
-  const { ai, input, title, url, emit, signal } = args;
-  let timelineTask: Promise<Settled<GroundedResult<TimelineOutput>>> | undefined;
-  let subject: string | undefined;
-
-  const startTimeline = (s: string) => {
-    if (timelineTask) return;
-    subject = s;
-    const ctx: SourceContext = { title, subject: s, url };
-    timelineTask = settle(ai.researchTimeline(ctx, signal));
-  };
+  const { ai, input, emit, signal } = args;
 
   emit({ type: "status", data: { stage: "understanding", message: "Reading and understanding the source…" } });
   const stageA = await ai.understand(
     input,
     {
-      onSubject: (s) => {
-        startTimeline(s);
-        emit({ type: "status", data: { stage: "researching", message: `Researching the history and future of “${s}”…` } });
-      },
+      onSubject: (s) =>
+        emit({ type: "status", data: { stage: "understanding", message: `Explaining “${s}” in plain English…` } }),
       onPitch: (pitch) => emit({ type: "partial", data: { key: "tldr", pitch } }),
     },
     signal,
   );
 
   const withTimestamps = input.kind === "youtube" && stageA.ingestMode !== "fallback";
-  const { tldr, breakdown, jargon } = mapStageA(stageA.output, { withTimestamps, durationSec: args.durationSec });
-  startTimeline(tldr.subject);
+  const mapped = mapStageA(stageA.output, { withTimestamps, durationSec: args.durationSec });
 
-  emit({ type: "section", data: { key: "tldr", data: tldr } });
-  emit({ type: "section", data: { key: "breakdown", data: breakdown } });
-  emit({ type: "section", data: { key: "jargon", data: jargon } });
-
-  const ctx: SourceContext = { title, subject: subject ?? tldr.subject, url };
-  const blindTask = settle(ai.researchBlindSpots(ctx, digestOf(breakdown), signal));
-  emit({ type: "status", data: { stage: "researching", message: "Checking what the source might have missed…" } });
-
-  let usage = stageA.usage;
-
-  let timeline: Timeline | null = null;
-  const t = await timelineTask!;
-  if (t.ok) {
-    const parsed = TimelineSchema.safeParse({ ...t.value.output, sources: t.value.sources });
-    if (parsed.success) {
-      timeline = parsed.data;
-      usage = addUsage(usage, t.value.usage);
-      emit({ type: "section", data: { key: "timeline", data: timeline } });
-    } else {
-      emit({ type: "sectionError", data: { key: "timeline", message: "The timeline research came back malformed." } });
-    }
-  } else {
-    if (signal.aborted) throw toAppError(t.error);
-    emit({ type: "sectionError", data: { key: "timeline", message: toAppError(t.error).message } });
-  }
-
-  let blindSpots: BlindSpots | null = null;
-  const b = await blindTask;
-  if (b.ok) {
-    const parsed = BlindSpotsSchema.safeParse({ ...b.value.output, sources: b.value.sources });
-    if (parsed.success) {
-      blindSpots = parsed.data;
-      usage = addUsage(usage, b.value.usage);
-      emit({ type: "section", data: { key: "blindSpots", data: blindSpots } });
-    } else {
-      emit({ type: "sectionError", data: { key: "blindSpots", message: "The blind-spot check came back malformed." } });
-    }
-  } else {
-    if (signal.aborted) throw toAppError(b.error);
-    emit({ type: "sectionError", data: { key: "blindSpots", message: toAppError(b.error).message } });
-  }
-
+  emit({ type: "section", data: { key: "tldr", data: mapped.tldr } });
+  emit({ type: "section", data: { key: "breakdown", data: mapped.breakdown } });
+  if (mapped.audio) emit({ type: "section", data: { key: "audio", data: mapped.audio } });
+  if (mapped.graph) emit({ type: "section", data: { key: "graph", data: mapped.graph } });
+  emit({ type: "section", data: { key: "jargon", data: mapped.jargon } });
   emit({ type: "status", data: { stage: "finalizing", message: "Saving your report…" } });
+
   return {
-    report: { schemaVersion: REPORT_SCHEMA_VERSION, tldr, breakdown, timeline, jargon, blindSpots },
+    report: { schemaVersion: REPORT_SCHEMA_VERSION, ...mapped },
     ingestMode: stageA.ingestMode,
     modelId: stageA.modelId,
-    usage,
+    usage: stageA.usage,
   };
 }

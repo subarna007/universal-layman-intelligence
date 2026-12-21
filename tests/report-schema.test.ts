@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { toGeminiJsonSchema } from "@/lib/ai/json-schema";
-import { digestOf, mapStageA } from "@/lib/ai/pipeline";
+import { mapStageA } from "@/lib/ai/pipeline";
 import { StageAOutputSchema } from "@/lib/ai/prompts";
 import { parseStageA, readPartialStageA } from "@/lib/ai/gemini/provider";
 import {
@@ -19,20 +19,12 @@ describe("LaymanReportSchema", () => {
     expect(LaymanReportSchema.parse(reportFixture)).toEqual(reportFixture);
   });
 
-  it("accepts null timeline/blind spots (degraded research)", () => {
-    expect(LaymanReportSchema.safeParse({ ...reportFixture, timeline: null, blindSpots: null }).success).toBe(true);
+  it("accepts a report without graph or audio (optional enhancements)", () => {
+    expect(LaymanReportSchema.safeParse({ ...reportFixture, graph: null, audio: null }).success).toBe(true);
   });
 
   it("rejects a wrong schema version", () => {
-    expect(LaymanReportSchema.safeParse({ ...reportFixture, schemaVersion: 2 }).success).toBe(false);
-  });
-
-  it("rejects unsafe source URLs", () => {
-    const bad = {
-      ...reportFixture,
-      timeline: { ...reportFixture.timeline!, sources: [{ title: "x", url: "javascript:alert(1)", domain: "x" }] },
-    };
-    expect(LaymanReportSchema.safeParse(bad).success).toBe(false);
+    expect(LaymanReportSchema.safeParse({ ...reportFixture, schemaVersion: 1 }).success).toBe(false);
   });
 
   it("clamps over-long model strings instead of failing", () => {
@@ -110,7 +102,35 @@ describe("Stage A model contract", () => {
     expect(breakdown.sections.map((s) => s.timestamp?.label)).toEqual(["00:12", "01:35"]);
     expect(jargon.terms).toHaveLength(1);
     expect(tldr.readingTimeSec).toBeGreaterThanOrEqual(30);
-    expect(digestOf(breakdown)).toContain("Thinking before answering");
+    expect(breakdown.sections[0]?.heading).toBe("Thinking before answering");
+  });
+
+  it("builds a valid graph: normalised ids, dangling edges dropped", () => {
+    const { graph } = mapStageA(stageAFixture, { withTimestamps: false, durationSec: null });
+    expect(graph?.nodes.map((n) => n.id)).toEqual(["ai-reasoning", "one-shot", "chain-of-thought"]);
+    expect(graph?.edges).toEqual([
+      { from: "ai-reasoning", to: "chain-of-thought", label: "relies on" },
+      { from: "one-shot", to: "ai-reasoning", label: "was replaced by" },
+    ]);
+  });
+
+  it("builds a speakable audio script with an estimated length", () => {
+    const { audio } = mapStageA(
+      { ...stageAFixture, audioScript: `**Hello** # there. ${stageAFixture.audioScript}` },
+      { withTimestamps: false, durationSec: null },
+    );
+    expect(audio?.script).not.toMatch(/[*#]/);
+    expect(audio?.durationSec).toBeGreaterThan(15);
+  });
+
+  it("drops a malformed graph or a too-short script instead of failing the report", () => {
+    const out = mapStageA(
+      { ...stageAFixture, graph: { nodes: [{ id: "x", label: "Only", detail: "One node" }], edges: [] }, audioScript: "Too short." },
+      { withTimestamps: false, durationSec: null },
+    );
+    expect(out.graph).toBeNull();
+    expect(out.audio).toBeNull();
+    expect(out.tldr.subject).toBe(stageAFixture.subject);
   });
 
   it("drops timestamps for documents", () => {

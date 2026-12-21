@@ -6,7 +6,13 @@ import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { HistorySidebar } from "./history-sidebar";
+import { NEW_REPORT_EVENT } from "./report/ReportExperience";
 import { ThemeToggle } from "./theme-toggle";
+
+/** Reset to a blank home screen, whatever the current URL says. */
+function startNew() {
+  window.dispatchEvent(new Event(NEW_REPORT_EVENT));
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -30,12 +36,12 @@ export function AppShell({ children }: { children: ReactNode }) {
               <HistorySidebar onNavigate={() => setOpen(false)} />
             </SheetContent>
           </Sheet>
-          <Link href="/" className="font-serif text-lg tracking-tight lg:hidden">
+          <Link href="/" onClick={startNew} className="font-serif text-lg tracking-tight lg:hidden">
             Layman
           </Link>
           <div className="ml-auto flex items-center gap-1">
             <Button asChild variant="ghost" size="sm">
-              <Link href="/">
+              <Link href="/" onClick={startNew}>
                 <Plus /> New
               </Link>
             </Button>
@@ -50,7 +56,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 function Brand({ onNavigate }: { onNavigate?: () => void }) {
   return (
-    <Link href="/" onClick={onNavigate} className="flex h-14 items-center gap-2 border-b px-4">
+    <Link
+      href="/"
+      onClick={() => {
+        startNew();
+        onNavigate?.();
+      }}
+      className="flex h-14 items-center gap-2 border-b px-4"
+    >
       <span aria-hidden className="flex size-7 items-center justify-center rounded-lg bg-primary font-serif text-sm text-primary-foreground">
         L
       </span>

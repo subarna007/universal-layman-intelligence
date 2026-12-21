@@ -73,3 +73,26 @@ describe("report stream reducer never stays stuck", () => {
     expect(s.stageMessage).toBeNull();
   });
 });
+
+describe("model fallback chain", () => {
+  it("walks through several fallback models in order while they are overloaded", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const run = vi.fn(async (m: string) => {
+      if (m !== "third") throw apiErr(503);
+      return m;
+    });
+    await expect(runWithModelFallback("first", ["second", "third", "second"], run)).resolves.toBe("third");
+    expect(run.mock.calls.map((c) => c[0])).toEqual(["first", "second", "third"]);
+  });
+});
+
+describe("client auto-retry policy", () => {
+  it("retries overloads and dropped connections, not input errors", async () => {
+    const { isTransient } = await import("@/components/report/ReportExperience");
+    expect(isTransient("AI_FAILED", 30)).toBe(true);
+    expect(isTransient("STREAM_STALLED", undefined)).toBe(true);
+    expect(isTransient("AI_FAILED", undefined)).toBe(false);
+    expect(isTransient("VIDEO_UNAVAILABLE", undefined)).toBe(false);
+    expect(isTransient("RATE_LIMITED", 60)).toBe(false);
+  });
+});

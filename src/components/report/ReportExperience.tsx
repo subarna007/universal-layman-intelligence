@@ -1,12 +1,23 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useReportStream } from "@/hooks/use-report-stream";
 import type { LaymanReport } from "@/lib/schemas/report";
 import type { SourceMeta } from "@/lib/sse";
 import { ReportView } from "./ReportView";
 
 export const HISTORY_CHANGED_EVENT = "uli:history-changed";
+/** Fired by "New" / the logo: the home screen resets even if the URL was rewritten in place. */
+export const NEW_REPORT_EVENT = "uli:new-report";
+
+const MAX_AUTO_RETRIES = 2;
+const AUTO_RETRY_DELAYS = [8, 20];
+
+/** Errors that usually clear up on their own within seconds. */
+export function isTransient(code: string, retryAfterSec: number | undefined): boolean {
+  if (code === "AI_FAILED" && retryAfterSec !== undefined) return true; // overloaded / busy
+  return code === "STREAM_STALLED" || code === "STREAM_INTERRUPTED" || code === "NETWORK_ERROR";
+}
 
 type Props =
   | { mode: "stream"; url: string; forceRefresh?: boolean }
@@ -47,11 +58,52 @@ export function ReportExperience(props: Props) {
   }, [props, start, hydrate]);
 
   const url = state.meta?.normalizedUrl ?? props.url;
+
+  // Gemini overloads are usually brief: retry automatically, with growing waits.
+  const autoRetries = useRef(0);
+  const [retryIn, setRetryIn] = useState<number | null>(null);
+  const shouldAutoRetry = state.phase === "error" && !!state.error && isTransient(state.error.code, state.error.retryAfterSec);
+  const errorKey = state.phase === "error" ? `${state.error?.code}:${state.error?.message}` : null;
+
+  useEffect(() => {
+    if (state.phase === "done") autoRetries.current = 0;
+  }, [state.phase]);
+
+  useEffect(() => {
+    if (!shouldAutoRetry || autoRetries.current >= MAX_AUTO_RETRIES) return;
+    let remaining = AUTO_RETRY_DELAYS[autoRetries.current] ?? 20;
+    setRetryIn(remaining);
+    const id = setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        clearInterval(id);
+        setRetryIn(null);
+        autoRetries.current += 1;
+        start(url);
+      } else {
+        setRetryIn(remaining);
+      }
+    }, 1000);
+    return () => {
+      clearInterval(id);
+      setRetryIn(null);
+    };
+    // Re-arm only when a new error arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [errorKey]);
+
   return (
     <ReportView
       state={state}
-      onRefresh={() => start(url, { forceRefresh: true })}
-      onRetry={() => start(url, { forceRefresh: state.error?.code === "AI_INVALID_OUTPUT" })}
+      autoRetryIn={retryIn}
+      onRefresh={() => {
+        autoRetries.current = 0;
+        start(url, { forceRefresh: true });
+      }}
+      onRetry={() => {
+        autoRetries.current = 0;
+        start(url, { forceRefresh: state.error?.code === "AI_INVALID_OUTPUT" });
+      }}
     />
   );
 }

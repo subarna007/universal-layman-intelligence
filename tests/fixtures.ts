@@ -39,19 +39,24 @@ export const stageAFixture: StageAOutput = {
       searchQuery: "llm",
     },
   ],
-};
-
-export const timelineOutputFixture = {
-  topic: "AI reasoning",
-  past: { headline: "Rule-based systems", narrative: "Experts hand-wrote rules.", keyFacts: ["1980s expert systems"], timeframe: "1970s-2010s" },
-  present: { headline: "Reasoning models", narrative: "Models think step by step.", keyFacts: ["2024 reasoning models"], timeframe: "2026" },
-  future: {
-    headline: "Agents",
-    narrative: "Models that plan and act over hours.",
-    keyFacts: ["Longer autonomy"],
-    timeframe: "2027-2030",
-    confidence: "likely" as const,
+  graph: {
+    nodes: [
+      { id: "AI Reasoning", label: "AI reasoning", detail: "The core subject: models that think before answering." },
+      { id: "one-shot", label: "One-shot answers", detail: "Older chatbots answered in a single pass." },
+      { id: "chain-of-thought", label: "Chain of thought", detail: "Hidden step-by-step working." },
+    ],
+    edges: [
+      { from: "AI Reasoning", to: "chain-of-thought", label: "relies on" },
+      { from: "one-shot", to: "AI Reasoning", label: "was replaced by" },
+      { from: "one-shot", to: "missing-node", label: "dangling edge" },
+    ],
   },
+  audioScript: (
+    "Here is the short version of this video. AI chatbots used to answer in one go, a bit like blurting out the first thing that comes to mind. " +
+    "The newest ones slow down and work through a problem step by step before they reply. That hidden working is called a chain of thought. " +
+    "It makes them much better at maths, code and planning, but it also makes each answer slower and more expensive. " +
+    "If you remember one thing, remember this: when an AI takes a moment to think, it is usually checking its own work."
+  ),
 };
 
 export const reportFixture: LaymanReport = {
@@ -60,32 +65,30 @@ export const reportFixture: LaymanReport = {
   breakdown: {
     sections: [{ heading: "Part one", summary: "Summary.", keyPoints: ["Point"], timestamp: { seconds: 65, label: "01:05" }, exploreQueries: [] }],
   },
-  timeline: { ...timelineOutputFixture, sources: [{ title: "Example", url: "https://example.com/a", domain: "example.com" }] },
   jargon: { terms: [] },
-  blindSpots: { items: [{ kind: "omission", point: "Skipped costs.", severity: "notable" }], sources: [] },
+  graph: {
+    nodes: [
+      { id: "topic", label: "Topic", detail: "The core subject." },
+      { id: "idea", label: "Key idea", detail: "What it says." },
+    ],
+    edges: [{ from: "topic", to: "idea", label: "explains" }],
+  },
+  audio: { script: "A short spoken summary. ".repeat(12).trim(), durationSec: 38 },
 };
 
 export interface FakeAICalls {
-  timelineCtx: { title: string; subject: string; url: string }[];
-  blindCtx: { title: string; subject: string; url: string }[];
+  understand: number;
 }
 
 export function fakeAI(overrides: Partial<AIProvider> = {}): { ai: AIProvider; calls: FakeAICalls } {
-  const calls: FakeAICalls = { timelineCtx: [], blindCtx: [] };
+  const calls: FakeAICalls = { understand: 0 };
   const usage = { tokensIn: 100, tokensOut: 50 };
   const ai: AIProvider = {
     async understand(_input, cb) {
+      calls.understand++;
       cb.onSubject?.(stageAFixture.subject);
       cb.onPitch?.(stageAFixture.pitch.slice(0, 40));
       return { output: stageAFixture, ingestMode: "agentic", modelId: "test-model", usage };
-    },
-    async researchTimeline(ctx) {
-      calls.timelineCtx.push(ctx);
-      return { output: timelineOutputFixture, sources: [{ title: "Src", url: "https://example.com/s", domain: "example.com" }], usage };
-    },
-    async researchBlindSpots(ctx) {
-      calls.blindCtx.push(ctx);
-      return { output: { items: [{ kind: "counterpoint", point: "Some experts disagree.", severity: "minor" }] }, sources: [], usage };
     },
     async answer() {
       return { output: "An answer.", sources: [], usage };

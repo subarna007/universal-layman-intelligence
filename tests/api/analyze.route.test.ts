@@ -12,7 +12,7 @@ import { fakeAI } from "../fixtures";
 import { jsonRequest, oembedFetch, readSse } from "./helpers";
 
 const VIDEO = "https://youtu.be/dQw4w9WgXcQ?si=share";
-const types = (events: StreamEvent[]) => events.map((e) => (e.type === "section" || e.type === "sectionError" ? `${e.type}:${e.data.key}` : e.type));
+const types = (events: StreamEvent[]) => events.map((e) => (e.type === "section" ? `${e.type}:${e.data.key}` : e.type));
 const errorOf = (events: StreamEvent[]) => events.find((e) => e.type === "error")?.data as { code: string } | undefined;
 
 let repos: Repositories;
@@ -77,26 +77,24 @@ describe("POST /api/analyze — YouTube happy path and cache", () => {
     expect(seq.filter((s) => s.startsWith("section:"))).toEqual([
       "section:tldr",
       "section:breakdown",
+      "section:audio",
+      "section:graph",
       "section:jargon",
-      "section:timeline",
-      "section:blindSpots",
     ]);
     expect(seq.at(-1)).toBe("done");
 
     const meta = events.find((e) => e.type === "meta")!.data as { reportId: string; videoId: string; cached: boolean; title: string };
     expect(meta).toMatchObject({ videoId: "dQw4w9WgXcQ", cached: false, title: "How AI Reasoning Works" });
 
-    // Stage B is grounded with BOTH the fetched title and the streamed subject.
-    expect(calls.timelineCtx).toEqual([
-      { title: "How AI Reasoning Works", subject: "Large language model reasoning", url: "https://youtube.com/watch?v=dQw4w9WgXcQ" },
-    ]);
-    expect(calls.blindCtx[0]).toMatchObject({ title: "How AI Reasoning Works", subject: "Large language model reasoning" });
+    // One AI call produces the whole report.
+    expect(calls.understand).toBe(1);
 
     const row = await repos.reports.getById(meta.reportId);
     expect(row?.status).toBe("complete");
-    expect(row?.report?.timeline?.sources).toHaveLength(1);
+    expect(row?.report?.graph?.nodes[0]?.id).toBe("ai-reasoning");
+    expect(row?.report?.audio?.script).toContain("chain of thought");
     expect(row?.report?.breakdown.sections[0]?.timestamp?.label).toBe("00:12");
-    expect(row?.tokensIn).toBe(300);
+    expect(row?.tokensIn).toBe(100);
 
     const anon = /uli_anon=([^;]+)/.exec(res.headers.get("set-cookie")!)![1]!;
     expect((await repos.reports.listHistory(anon, { limit: 10 })).items).toHaveLength(1);
@@ -166,21 +164,26 @@ describe("POST /api/analyze — failures", () => {
     expect(retry.events.at(-1)?.type).toBe("done");
   });
 
-  it("degrades gracefully when Stage B research fails", async () => {
+  it("still completes the report when the graph and audio are unusable", async () => {
+    const { stageAFixture } = await import("../fixtures");
     setAIProviderForTests(
       fakeAI({
-        researchTimeline: async () => {
-          throw new AppError("AI_FAILED", "Research is unavailable.");
-        },
+        understand: async () => ({
+          output: { ...stageAFixture, graph: { nodes: [], edges: [] }, audioScript: "Short." },
+          ingestMode: "static",
+          modelId: "m",
+          usage: { tokensIn: 1, tokensOut: 1 },
+        }),
       }).ai,
     );
     const { events } = await readSse(await route.POST(jsonRequest("/api/analyze", { url: VIDEO })));
-    expect(types(events)).toContain("sectionError:timeline");
+    expect(types(events)).not.toContain("section:graph");
+    expect(types(events)).not.toContain("section:audio");
     expect(events.at(-1)?.type).toBe("done");
     const id = (events.find((e) => e.type === "meta")!.data as { reportId: string }).reportId;
     const row = await repos.reports.getById(id);
-    expect(row?.report?.timeline).toBeNull();
-    expect(row?.report?.blindSpots).not.toBeNull();
+    expect(row?.report?.graph).toBeNull();
+    expect(row?.report?.audio).toBeNull();
   });
 
   it("returns IN_PROGRESS while another request holds a fresh claim", async () => {

@@ -3,7 +3,7 @@ import type { IngestedDocument } from "@/lib/ingest/readers";
 import type { YouTubeMeta } from "@/lib/ingest/youtube-meta";
 import type { SourceRef } from "@/lib/schemas/report";
 import type { Usage } from "./gemini/client";
-import type { BlindSpotsOutput, SourceContext, StageAOutput, TimelineOutput } from "./prompts";
+import type { StageAOutput } from "./prompts";
 
 export type UnderstandInput =
   | { kind: "youtube"; watchUrl: string; meta: YouTubeMeta }
@@ -35,8 +35,6 @@ export interface GroundedResult<T> {
  */
 export interface AIProvider {
   understand(input: UnderstandInput, cb: UnderstandCallbacks, signal: AbortSignal): Promise<UnderstandResult>;
-  researchTimeline(ctx: SourceContext, signal: AbortSignal): Promise<GroundedResult<TimelineOutput>>;
-  researchBlindSpots(ctx: SourceContext, digest: string, signal: AbortSignal): Promise<GroundedResult<BlindSpotsOutput>>;
   /** Short grounded answer for the deep-dive search panel. */
   answer(query: string, context: string | undefined, signal: AbortSignal): Promise<GroundedResult<string>>;
   /** Answer strictly from provided snippets (used with Serper/Brave results). */

@@ -53,11 +53,9 @@ export function replayCached(row: StoredReport, emit: (e: StreamEvent) => void, 
   emit({ type: "meta", data: metaFromRow(row, videoId, startSec, true) });
   emit({ type: "section", data: { key: "tldr", data: report.tldr } });
   emit({ type: "section", data: { key: "breakdown", data: report.breakdown } });
+  if (report.audio) emit({ type: "section", data: { key: "audio", data: report.audio } });
+  if (report.graph) emit({ type: "section", data: { key: "graph", data: report.graph } });
   emit({ type: "section", data: { key: "jargon", data: report.jargon } });
-  if (report.timeline) emit({ type: "section", data: { key: "timeline", data: report.timeline } });
-  else emit({ type: "sectionError", data: { key: "timeline", message: "Context research wasn't available for this report." } });
-  if (report.blindSpots) emit({ type: "section", data: { key: "blindSpots", data: report.blindSpots } });
-  else emit({ type: "sectionError", data: { key: "blindSpots", message: "The blind-spot check wasn't available for this report." } });
   emit({ type: "done", data: { reportId: row.id, cached: true, tokensIn: row.tokensIn, tokensOut: row.tokensOut } });
 }
 

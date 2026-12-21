@@ -7,18 +7,28 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ReportStreamState } from "@/hooks/use-report-stream";
 import { formatDuration, hostnameOf } from "@/lib/utils";
-import { BlindSpots } from "./BlindSpots";
 import { CoreBreakdown } from "./CoreBreakdown";
 import { DeepSearchPanel } from "./DeepSearchPanel";
 import { JargonDecoder } from "./JargonDecoder";
+import { KnowledgeGraph } from "./KnowledgeGraph";
+import { ListenPanel } from "./ListenPanel";
 import { ReportProviders } from "./report-context";
-import { TimelineComparison } from "./TimelineComparison";
 import { TldrCard } from "./TldrCard";
 import { YouTubePlayerSync } from "./YouTubePlayerSync";
 
 const KIND_ICON = { youtube: SquarePlay, web: Globe, pdf: FileText } as const;
 
-export function ReportView({ state, onRefresh, onRetry }: { state: ReportStreamState; onRefresh: () => void; onRetry: () => void }) {
+export function ReportView({
+  state,
+  onRefresh,
+  onRetry,
+  autoRetryIn = null,
+}: {
+  state: ReportStreamState;
+  onRefresh: () => void;
+  onRetry: () => void;
+  autoRetryIn?: number | null;
+}) {
   const { meta, sections, phase } = state;
   const streaming = phase === "streaming";
   const stopped = phase === "error";
@@ -34,12 +44,14 @@ export function ReportView({ state, onRefresh, onRetry }: { state: ReportStreamS
             <AlertTriangle className="size-5 shrink-0 text-destructive" aria-hidden />
             <p className="flex-1 text-sm">
               {state.error.message}
-              {state.error.retryAfterSec ? (
+              {autoRetryIn !== null ? (
+                <span className="text-muted-foreground"> Retrying automatically in {autoRetryIn}s…</span>
+              ) : state.error.retryAfterSec ? (
                 <span className="text-muted-foreground"> Waiting about {state.error.retryAfterSec}s usually helps.</span>
               ) : null}
             </p>
             <Button variant="outline" size="sm" onClick={onRetry}>
-              <RefreshCw /> Try again
+              <RefreshCw /> {autoRetryIn !== null ? "Retry now" : "Try again"}
             </Button>
           </div>
         ) : null}
@@ -56,10 +68,10 @@ export function ReportView({ state, onRefresh, onRetry }: { state: ReportStreamS
               {!stopped || sections.tldr || state.partialPitch ? (
                 <TldrCard tldr={sections.tldr} partialPitch={state.partialPitch} />
               ) : null}
+              {!stopped || sections.audio ? <ListenPanel audio={sections.audio} pending={streaming} /> : null}
               {!stopped || sections.breakdown ? <CoreBreakdown breakdown={sections.breakdown} /> : null}
-              <TimelineComparison timeline={sections.timeline} error={state.sectionErrors.timeline ?? (phase === "error" ? "Research stopped." : undefined)} />
+              {sections.graph || streaming ? <KnowledgeGraph graph={sections.graph} pending={streaming} /> : null}
               {!stopped || sections.jargon ? <JargonDecoder jargon={sections.jargon} /> : null}
-              <BlindSpots data={sections.blindSpots} error={state.sectionErrors.blindSpots ?? (phase === "error" ? "The check stopped." : undefined)} />
             </div>
             <aside className="space-y-6 lg:sticky lg:top-20 lg:self-start">
               {meta?.sourceKind === "youtube" && meta.videoId ? (

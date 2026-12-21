@@ -1,11 +1,5 @@
 import { z } from "zod";
-import {
-  BlindSpotsSchema,
-  BreakdownSchema,
-  JargonSchema,
-  TimelineSchema,
-  TldrSchema,
-} from "@/lib/schemas/report";
+import { AudioSchema, BreakdownSchema, GraphSchema, JargonSchema, TldrSchema } from "@/lib/schemas/report";
 
 /** Typed Server-Sent Events contract shared by /api/analyze and the client hook. */
 export const SourceMetaSchema = z.object({
@@ -23,15 +17,15 @@ export const SourceMetaSchema = z.object({
 });
 export type SourceMeta = z.infer<typeof SourceMetaSchema>;
 
-export const STAGES = ["ingesting", "understanding", "researching", "finalizing"] as const;
+export const STAGES = ["ingesting", "understanding", "finalizing"] as const;
 export type Stage = (typeof STAGES)[number];
 
 export const SectionEventSchema = z.discriminatedUnion("key", [
   z.object({ key: z.literal("tldr"), data: TldrSchema }),
   z.object({ key: z.literal("breakdown"), data: BreakdownSchema }),
   z.object({ key: z.literal("jargon"), data: JargonSchema }),
-  z.object({ key: z.literal("timeline"), data: TimelineSchema }),
-  z.object({ key: z.literal("blindSpots"), data: BlindSpotsSchema }),
+  z.object({ key: z.literal("graph"), data: GraphSchema }),
+  z.object({ key: z.literal("audio"), data: AudioSchema }),
 ]);
 export type SectionEvent = z.infer<typeof SectionEventSchema>;
 export type SectionKey = SectionEvent["key"];
@@ -41,10 +35,6 @@ export const StreamEventSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("status"), data: z.object({ stage: z.enum(STAGES), message: z.string() }) }),
   z.object({ type: z.literal("partial"), data: z.object({ key: z.literal("tldr"), pitch: z.string() }) }),
   z.object({ type: z.literal("section"), data: SectionEventSchema }),
-  z.object({
-    type: z.literal("sectionError"),
-    data: z.object({ key: z.enum(["timeline", "blindSpots"]), message: z.string() }),
-  }),
   z.object({
     type: z.literal("error"),
     data: z.object({

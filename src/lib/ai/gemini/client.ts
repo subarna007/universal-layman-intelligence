@@ -82,17 +82,24 @@ export function isOverloadError(e: unknown): boolean {
  */
 export async function runWithModelFallback<T>(
   primary: string,
-  fallback: string | undefined,
+  fallbacks: readonly string[] | string | undefined,
   run: (model: string) => Promise<T>,
   canFallback: () => boolean = () => true,
 ): Promise<T> {
-  try {
-    return await run(primary);
-  } catch (e) {
-    if (!fallback || fallback === primary || !isOverloadError(e) || !canFallback()) throw e;
-    console.warn(`[gemini] ${primary} overloaded (${apiStatus(e)}); retrying with ${fallback}`);
-    return run(fallback);
+  const list = typeof fallbacks === "string" ? [fallbacks] : (fallbacks ?? []);
+  const chain = [primary, ...list.filter((m, i) => m && m !== primary && list.indexOf(m) === i)];
+  let lastError: unknown;
+  for (const [i, model] of chain.entries()) {
+    try {
+      return await run(model);
+    } catch (e) {
+      lastError = e;
+      const next = chain[i + 1];
+      if (!next || !isOverloadError(e) || !canFallback()) throw e;
+      console.warn(`[gemini] ${model} overloaded (${apiStatus(e)}); trying ${next}`);
+    }
   }
+  throw lastError;
 }
 
 /** Retry wrapper tuned for Gemini calls: short backoff, retries only transient errors. */

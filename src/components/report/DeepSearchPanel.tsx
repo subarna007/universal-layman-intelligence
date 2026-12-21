@@ -132,7 +132,7 @@ function SearchResult({ result }: { result: DeepSearchResult }) {
       ) : (
         <p className="text-sm text-muted-foreground">
           {result.provider === "links"
-            ? "No AI search is configured, so here are direct links to explore."
+            ? "An AI answer isn't available right now, so here are direct links to explore."
             : "No direct answer found — try the sources below."}
         </p>
       )}

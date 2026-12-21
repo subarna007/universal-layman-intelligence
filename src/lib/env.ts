@@ -12,10 +12,19 @@ const ServerEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
 
   GEMINI_API_KEY: optionalString,
-  GEMINI_VIDEO_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.8-flash")),
-  GEMINI_TEXT_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.8-flash")),
-  // Used when the primary model is overloaded (429/5xx) after retries. Must support YouTube video.
-  GEMINI_FALLBACK_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.6-flash")),
+  // Flash-Lite is the fastest video-capable model; bigger models are the overload fallbacks.
+  GEMINI_VIDEO_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.5-flash-lite")),
+  GEMINI_TEXT_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.5-flash-lite")),
+  // Tried in order when a model is overloaded (429/5xx) after retries. Must support YouTube video.
+  GEMINI_FALLBACK_MODELS: z.preprocess(
+    emptyToUndefined,
+    z
+      .string()
+      .default("gemini-3.8-flash,gemini-3.6-flash")
+      .transform((v) => v.split(",").map((m) => m.trim()).filter(Boolean)),
+  ),
+  GEMINI_THINKING_LEVEL: z.preprocess(emptyToUndefined, z.enum(["minimal", "low", "medium", "high"]).default("low")),
+  VIDEO_MEDIA_RESOLUTION: z.preprocess(emptyToUndefined, z.enum(["low", "medium", "high"]).default("low")),
   // Per-call ceiling for the Stage A (source understanding) Gemini stream.
   GEMINI_CALL_TIMEOUT_MS: intWithDefault(180_000),
   GEMINI_STRUCTURE_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.5-flash-lite")),

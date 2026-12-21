@@ -1,14 +1,14 @@
 "use client";
 
-import { BookA, Clock, EyeOff, Search } from "lucide-react";
-import { useState } from "react";
-import { ReportExperience } from "@/components/report/ReportExperience";
+import { BookA, Headphones, Network, Search } from "lucide-react";
+import { useEffect, useState } from "react";
+import { NEW_REPORT_EVENT, ReportExperience } from "@/components/report/ReportExperience";
 import { UrlInput } from "@/components/url-input";
 
 const FEATURES = [
-  { icon: Clock, title: "Past → Present → Future", body: "Live web research puts every topic on a timeline." },
+  { icon: Headphones, title: "Listen instead", body: "A two-minute spoken explainer, read aloud in your browser." },
   { icon: BookA, title: "Jargon decoder", body: "Every buzzword explained in one sentence, with an analogy." },
-  { icon: EyeOff, title: "Blind spots", body: "What the creator skipped, oversimplified or got wrong." },
+  { icon: Network, title: "Knowledge graph", body: "See how the key ideas connect, and tap any one to dig in." },
   { icon: Search, title: "Deep-dive search", body: "Click any concept to keep digging, with sources." },
 ];
 
@@ -19,6 +19,16 @@ const EXAMPLES = [
 
 export function HomeClient() {
   const [submission, setSubmission] = useState<{ url: string; n: number } | null>(null);
+
+  useEffect(() => {
+    const reset = () => {
+      setSubmission(null);
+      if (window.location.pathname !== "/") window.history.replaceState(window.history.state, "", "/");
+      window.scrollTo({ top: 0 });
+    };
+    window.addEventListener(NEW_REPORT_EVENT, reset);
+    return () => window.removeEventListener(NEW_REPORT_EVENT, reset);
+  }, []);
 
   if (submission) {
     return <ReportExperience key={submission.n} mode="stream" url={submission.url} />;
@@ -31,7 +41,7 @@ export function HomeClient() {
         Understand anything, <span className="text-highlight">in plain English.</span>
       </h1>
       <p className="mt-5 max-w-xl text-center text-lg leading-relaxed text-muted-foreground">
-        Paste a link. Get the 30-second version, what it really says, how it fits into history, and what it left out.
+        Paste a link. Get the 30-second version, a two-minute listen, what it really says, and how the ideas connect.
       </p>
       <div className="mt-10 w-full">
         <UrlInput autoFocus onSubmit={(url) => setSubmission({ url, n: Date.now() })} />

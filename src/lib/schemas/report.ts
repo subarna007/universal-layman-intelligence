@@ -10,7 +10,7 @@ import { z } from "zod";
  * of failing the whole report, while still emitting maxLength/maxItems in JSON
  * Schema so the model is told the limits up front.
  */
-export const REPORT_SCHEMA_VERSION = 1;
+export const REPORT_SCHEMA_VERSION = 2;
 
 export const text = (max: number, min = 1) =>
   z
@@ -60,25 +60,6 @@ export const BreakdownSchema = z.object({
 });
 export type Breakdown = z.infer<typeof BreakdownSchema>;
 
-export const EraSchema = z.object({
-  headline: text(120),
-  narrative: text(900),
-  keyFacts: list(text(200), 5),
-  timeframe: text(40),
-});
-export type Era = z.infer<typeof EraSchema>;
-
-export const ConfidenceSchema = z.enum(["speculative", "likely", "well-established"]);
-
-export const TimelineSchema = z.object({
-  topic: text(120),
-  past: EraSchema,
-  present: EraSchema,
-  future: EraSchema.extend({ confidence: ConfidenceSchema }),
-  sources: list(SourceRefSchema, 10),
-});
-export type Timeline = z.infer<typeof TimelineSchema>;
-
 export const JargonTermSchema = z.object({
   term: text(60),
   expansion: text(120).nullable(),
@@ -93,29 +74,53 @@ export const JargonSchema = z.object({
 });
 export type Jargon = z.infer<typeof JargonSchema>;
 
-export const BlindSpotKindSchema = z.enum(["omission", "oversimplification", "counterpoint", "bias", "outdated"]);
-export const SeveritySchema = z.enum(["minor", "notable", "major"]);
-
-export const BlindSpotsSchema = z.object({
-  items: list(
-    z.object({
-      kind: BlindSpotKindSchema,
-      point: text(400),
-      severity: SeveritySchema,
-    }),
-    8,
-  ),
-  sources: list(SourceRefSchema, 8),
+/** A ~2-minute spoken explainer, read aloud in the browser. */
+export const AudioSchema = z.object({
+  script: text(2600, 200),
+  /** Estimated listening time at a natural pace. */
+  durationSec: z.int().positive(),
 });
-export type BlindSpots = z.infer<typeof BlindSpotsSchema>;
+export type Audio = z.infer<typeof AudioSchema>;
+
+export const GraphNodeSchema = z.object({
+  id: z.string().regex(/^[a-z0-9-]{1,40}$/),
+  label: text(48),
+  detail: text(200),
+});
+
+export const GraphEdgeSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  label: text(48),
+});
+
+/** Concept map: how the source's key ideas connect. The first node is the core subject. */
+export const GraphSchema = z
+  .object({
+    nodes: list(GraphNodeSchema, 10, 2),
+    edges: list(GraphEdgeSchema, 16),
+  })
+  .transform((g) => {
+    const ids = new Set(g.nodes.map((n) => n.id));
+    // Drop edges pointing at unknown nodes or at themselves, and duplicates.
+    const seen = new Set<string>();
+    const edges = g.edges.filter((e) => {
+      const key = `${e.from}>${e.to}`;
+      if (e.from === e.to || !ids.has(e.from) || !ids.has(e.to) || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return { nodes: g.nodes, edges };
+  });
+export type Graph = z.infer<typeof GraphSchema>;
 
 export const LaymanReportSchema = z.object({
   schemaVersion: z.literal(REPORT_SCHEMA_VERSION),
   tldr: TldrSchema,
   breakdown: BreakdownSchema,
-  timeline: TimelineSchema.nullable(),
   jargon: JargonSchema,
-  blindSpots: BlindSpotsSchema.nullable(),
+  graph: GraphSchema.nullable(),
+  audio: AudioSchema.nullable(),
 });
 export type LaymanReport = z.infer<typeof LaymanReportSchema>;
 
@@ -141,6 +146,12 @@ export function toTimestamp(seconds: number | null | undefined, durationSec?: nu
     s = Math.min(s, Math.max(0, durationSec - 1));
   }
   return { seconds: s, label: formatTimestamp(s) };
+}
+
+/** Spoken duration at ~150 words per minute. */
+export function estimateSpeechSec(script: string): number {
+  const words = script.split(/\s+/).filter(Boolean).length;
+  return Math.max(15, Math.round((words / 150) * 60));
 }
 
 /** Plain-English reading time at ~220 wpm, minimum 30 s. */

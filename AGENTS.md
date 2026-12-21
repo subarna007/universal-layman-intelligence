@@ -6,8 +6,8 @@ before changing anything. Keep it current when you change a convention.
 ## What this app is
 
 Paste a YouTube or web URL → a streaming, plain-English **Layman Intelligence
-Report**: TL;DR, timestamped breakdown, Past → Present → Future context (live
-Google grounding), jargon decoder, blind spots, and a deep-dive search panel.
+Report**: TL;DR, a ~2-minute spoken explainer (browser speech), timestamped
+breakdown, knowledge graph, jargon decoder, and a deep-dive search panel.
 
 ## Commands
 
@@ -29,7 +29,7 @@ A change is done only when `npm run verify` is green.
 Route handler (src/app/api/*)          thin: parse with Zod → rate limit → call a service → stream/JSON
   └─ src/lib/analyze.ts                cache lookup → ingest → atomic claim → pipeline → persist
        ├─ src/lib/ingest/              URL normalization, SSRF guard, readers (local/jina/firecrawl), YouTube metadata
-       ├─ src/lib/ai/pipeline.ts       Stage A (stream) ∥ Stage B (grounded research); vendor-agnostic
+       ├─ src/lib/ai/pipeline.ts       one streamed call → all sections; vendor-agnostic
        │    └─ src/lib/ai/provider.ts  AIProvider interface  ←  src/lib/ai/gemini/* (the only SDK importer)
        └─ src/db/                      Repository interface + libSQL and Postgres implementations
 src/lib/search/                        SearchProvider interface + gemini/serper/tavily/brave + Google links fallback
@@ -65,6 +65,9 @@ src/components/report/                 Report UI; client state lives in src/hook
    conditional `UPDATE`/`INSERT … ON CONFLICT`).
 8. **Model links are never trusted**: source cards come only from grounding
    metadata or search APIs, never from model-written text.
+11. **Speed first**: the report is one streamed Gemini call. Do not add extra
+    sequential model calls to `/api/analyze`; put optional work behind a user
+    action instead.
 9. **Prompt injection**: fetched content is wrapped as data and the system
    prompt says to ignore instructions inside it. Keep it that way.
 10. **No placeholders**: no `TODO`, mock data or dead code in `src/`.
@@ -74,7 +77,7 @@ src/components/report/                 Report UI; client state lives in src/hook
 - TypeScript `strict` + `noUncheckedIndexedAccess`. No `any`; use `unknown` and narrow.
 - Server-only modules start with `import "server-only"`.
 - Client components start with `"use client"` and never import from `src/db` or `src/lib/ai/gemini`.
-- UI primitives live in `src/components/ui` (shadcn style, Tailwind v4 tokens in `globals.css`). Use theme tokens (`bg-card`, `text-muted-foreground`, `text-past|present|future`), not raw colours.
+- UI primitives live in `src/components/ui` (shadcn style, Tailwind v4 tokens in `globals.css`). Use theme tokens (`bg-card`, `text-muted-foreground`, `text-highlight`), not raw colours.
 - Icons: `lucide-react` only.
 - Tests: Vitest in `tests/`. Use `tests/db.ts` (in-memory SQLite with real migrations) and `fakeAI()` from `tests/fixtures.ts`. Never hit real networks in tests; stub `fetch` with `vi.stubGlobal`.
 - Test hooks: `setRepositoriesForTests`, `setAIProviderForTests`, `setRateLimiterForTests`.
@@ -85,7 +88,7 @@ src/components/report/                 Report UI; client state lives in src/hook
 - **A search provider**: implement `SearchProvider` in `src/lib/search/providers.ts`, add its id to `SEARCH_PROVIDER` in `env.ts` and `SearchProviderIdSchema`, wire it in `resolveSearchProvider`, document it in `.env.example` and README, add a test.
 - **A reader**: implement `DocumentReader` in `src/lib/ingest/readers/`, run `validateUrl` first, register it in `readers/index.ts`.
 - **An AI vendor**: implement `AIProvider`; swap it in `getAIProvider()`. The pipeline needs no change.
-- **A report section**: add it to the schema (bump the version), the Stage A or Stage B output schema in `prompts.ts`, `mapStageA`/`runReportPipeline`, `SectionEventSchema` in `sse.ts`, the reducer in `use-report-stream.ts`, and a component in `src/components/report/`.
+- **A report section**: add it to the schema (bump the version), the Stage A output schema in `prompts.ts`, `mapStageA`/`runReportPipeline`, `SectionEventSchema` in `sse.ts`, the reducer in `use-report-stream.ts`, and a component in `src/components/report/`.
 
 ## Git
 

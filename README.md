@@ -4,9 +4,9 @@ Paste **any YouTube video** or **any web link** (articles, research papers, docs
 
 - **The 30-second version.** No jargon, like a sharp friend explaining it over coffee.
 - **Core breakdown.** What the source actually says, with clickable `MM:SS` timestamps synced to an embedded YouTube player.
-- **Past → Present → Future.** Live Google-grounded research on how the topic used to work, where it stands today and where it's heading.
+- **Listen instead.** A ~2-minute spoken explainer read aloud in your browser, with speed and voice controls and a highlighted transcript.
+- **Knowledge graph.** An interactive concept map of how the source's key ideas connect; tap any concept to explore it.
 - **Jargon decoder.** Every technical term explained in one sentence with a real-world analogy, plus a one-click "Search deeper" button.
-- **Blind spots and counterpoints.** What the creator skipped, oversimplified or got wrong.
 - **Deep-dive search.** Ask anything, or click any concept, and get an AI answer with source cards. It falls back to direct Google links with zero API keys.
 
 Reports are cached and shared, so the same link pasted twice comes back instantly at $0 AI cost. Each browser keeps its own private history.
@@ -24,13 +24,12 @@ flowchart LR
   C -- no --> L[Rate limit per IP]
   L --> K{YouTube?}
   K -- yes --> Y[oEmbed / Data API metadata]
-  K -- no --> S[SSRF guard → DNS-pinned fetch → Readability + DOMPurify → Markdown / raw PDF]
+  K -- no --> S[SSRF guard → DNS-pinned fetch → linkedom + Readability → Markdown / raw PDF]
   Y & S --> CL[Atomic DB claim · stale pending >3 min recovered]
-  CL --> A["Stage A · Gemini streaming JSON<br/>YouTube: agentic → static → description fallback"]
-  A -- "subject detected mid-stream" --> T[Stage B · Timeline research<br/>Google Search grounding + title + subject]
-  A --> B[Stage B · Blind-spot research]
-  A & T & B --> Z[Zod-validated sections → SSE to UI]
+  CL --> A["One streamed Gemini call (Flash-Lite, low media resolution)<br/>TL;DR · breakdown · jargon · knowledge graph · audio script"]
+  A --> Z[Zod-validated sections → SSE to UI]
   Z --> D[(SQLite · Turso · Postgres)]
+  Z --> AU[Browser speech reads the audio script]
   U -- POST /api/search --> SP[SearchProvider: Gemini · Serper · Tavily · Brave · Google links]
 ```
 
@@ -38,19 +37,18 @@ flowchart LR
 | --- | --- | --- |
 | Routes | `src/app/api/*` | Thin handlers. `/api/analyze` streams SSE with a 15 s heartbeat and `maxDuration = 300`. |
 | Ingestion | `src/lib/ingest/` | URL normalization, SSRF guard, pluggable readers (`local`, `jina`, `firecrawl`), YouTube metadata. |
-| AI | `src/lib/ai/` | `AIProvider` interface; Gemini implementation in `gemini/`. The pipeline is vendor-agnostic. |
+| AI | `src/lib/ai/` | `AIProvider` interface; Gemini implementation in `gemini/`. The one-call pipeline is vendor-agnostic. |
 | Search | `src/lib/search/` | `SearchProvider` interface, four providers, a zero-key Google link builder and a 24 h cache. |
 | Data | `src/db/` | Drizzle schemas and repositories for libSQL (SQLite/Turso) and PostgreSQL, auto-migrated. |
 | UI | `src/components/` | Next.js 16 App Router, React 19, Tailwind v4, shadcn-style primitives, dark mode. |
 
 ### How the report streams
 
-1. **Stage A** sends the video (YouTube URL; static watching for normal videos, `mediaProcessing: AGENTIC` for long ones), the PDF bytes or the article's Markdown to Gemini with a strict JSON schema, and streams the response.
-2. As soon as the streamed JSON contains a complete `subject`, **Stage B timeline research** starts in parallel using Google Search grounding. It gets both the source title and the subject so it stays on topic.
-3. When Stage A finishes, the TL;DR, breakdown and jargon sections are validated and sent. **Blind-spot research** then runs against the full breakdown.
-4. Grounded notes are converted to strict JSON by a cheap Flash-Lite call. Source cards come only from grounding metadata, so links can never be invented by the model.
-5. Gemini calls retry 429/5xx with short backoff, then switch once to `GEMINI_FALLBACK_MODEL`. Every stream ends with a `done` or `error` event, and the browser treats 45 s of silence (heartbeats included) as a dead connection, so the UI never stays stuck loading.
-6. If Stage B fails, its section is replaced by a clear message. The rest of the report still arrives and is cached.
+1. One Gemini call reads the source and streams back a single JSON report: TL;DR, timestamped breakdown, jargon, a concept graph and a ~300-word audio script. For YouTube it watches the video by URL: fast static sampling for normal videos, `mediaProcessing: AGENTIC` for long ones. Media resolution is low and thinking is light, for speed.
+2. The TL;DR streams onto the page while it is written; the other sections are validated and sent when the call ends. A malformed graph or audio script is dropped, never fatal.
+3. Gemini calls retry 429/5xx with short backoff, then try each model in `GEMINI_FALLBACK_MODELS`. The browser retries brief overloads automatically (8 s, then 20 s).
+4. Every stream ends with a `done` or `error` event, and the browser treats 45 s of silence (heartbeats included) as a dead connection, so the UI never stays stuck loading.
+5. **Listen** uses the browser's built-in speech (Web Speech API): instant, free, no audio files or extra API calls.
 
 ### Security
 
@@ -85,11 +83,13 @@ Only `GEMINI_API_KEY` is required. Everything is validated at startup by `src/li
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | — | **Required.** Google AI Studio key. |
-| `GEMINI_VIDEO_MODEL` | `gemini-3.8-flash` | Model that watches YouTube videos. Must support agentic video. |
-| `GEMINI_TEXT_MODEL` | `gemini-3.8-flash` | Articles, PDFs, grounded research and search answers. |
-| `GEMINI_FALLBACK_MODEL` | `gemini-3.6-flash` | Used when a model is overloaded (429/5xx) after retries. Must support YouTube video. |
+| `GEMINI_VIDEO_MODEL` | `gemini-3.5-flash-lite` | Model that watches YouTube videos. Flash-Lite is the fastest. |
+| `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Articles, PDFs and search answers. |
+| `GEMINI_FALLBACK_MODELS` | `gemini-3.8-flash,gemini-3.6-flash` | Tried in order when a model is overloaded (429/5xx) after retries. Must support YouTube video. |
+| `GEMINI_THINKING_LEVEL` | `low` | `minimal`, `low`, `medium` or `high`. Lower is faster. |
+| `VIDEO_MEDIA_RESOLUTION` | `low` | `low`, `medium` or `high` tokens per video frame. Lower is faster. |
 | `GEMINI_CALL_TIMEOUT_MS` | `180000` | Time limit for one source-understanding call. The whole request stops at 290 s. |
-| `GEMINI_STRUCTURE_MODEL` | `gemini-3.5-flash-lite` | Converts research notes to strict JSON. |
+| `GEMINI_STRUCTURE_MODEL` | `gemini-3.5-flash-lite` | Writes answers from Serper/Brave search snippets. |
 | `VIDEO_PROCESSING` | `auto` | `auto` uses fast static watching for normal videos and token-saving agentic mode for long ones; `agentic` or `static` forces a mode. Each falls back to the other, then to the description. |
 | `LONG_VIDEO_MINUTES` | `20` | In `auto` mode, videos longer than this use agentic mode (needs `YOUTUBE_API_KEY` to know the duration). |
 | `DATABASE_URL` | `file:./data/app.db` | SQLite file, `libsql://…` (Turso) or `postgres://…`. |
