@@ -2,7 +2,7 @@ import { z } from "zod";
 import { JargonTermSchema, list, text } from "@/lib/schemas/report";
 
 /** Bump when prompts change materially, for traceability in logs. */
-export const PROMPT_VERSION = "2026-12-21.2";
+export const PROMPT_VERSION = "2026-12-21.3";
 
 /* ------------------------------------------------------------------------ */
 /* Stage A — source understanding (model-facing output)                      */
@@ -58,7 +58,7 @@ export const StageAOutputSchema = z.object({
       "A concept map of the source: 5-8 nodes. The FIRST node is the core subject; the rest are the key ideas, people or things it discusses. Edges say how they connect.",
     ),
   audioScript: text(2600, 200).describe(
-    "A spoken explainer of about 280-320 words (about 2 minutes aloud). Warm, conversational, plain English, written to be heard: short sentences, no lists, no markdown, no timestamps, no URLs. Open with what the source is about, walk through its main points in order, and end with the one thing to remember.",
+    "A spoken explainer of 300-360 words (about 2 minutes aloud; never under 280 words). Warm, conversational, plain English, written to be heard: short sentences, no lists, no markdown, no timestamps, no URLs. Open with what the source is about, walk through EACH of its main points in order with a concrete example, and end with the one thing to remember.",
   ),
 });
 export type StageAOutput = z.infer<typeof StageAOutputSchema>;
