@@ -1,0 +1,21 @@
+# deps
+node_modules/
+# next
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+# local data
+data/
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+# env
+.env
+.env*.local
+# misc
+coverage/
+.DS_Store
+npm-debug.log*
+.vercel

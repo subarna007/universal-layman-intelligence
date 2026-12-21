@@ -1,0 +1,120 @@
+import { describe, expect, it } from "vitest";
+import { toGeminiJsonSchema } from "@/lib/ai/json-schema";
+import { digestOf, mapStageA } from "@/lib/ai/pipeline";
+import { StageAOutputSchema } from "@/lib/ai/prompts";
+import { parseStageA, readPartialStageA } from "@/lib/ai/gemini/provider";
+import {
+  BreakdownSchema,
+  estimateReadingTimeSec,
+  formatTimestamp,
+  LaymanReportSchema,
+  TimestampSchema,
+  TldrSchema,
+  toTimestamp,
+} from "@/lib/schemas/report";
+import { reportFixture, stageAFixture } from "./fixtures";
+
+describe("LaymanReportSchema", () => {
+  it("accepts a complete report", () => {
+    expect(LaymanReportSchema.parse(reportFixture)).toEqual(reportFixture);
+  });
+
+  it("accepts null timeline/blind spots (degraded research)", () => {
+    expect(LaymanReportSchema.safeParse({ ...reportFixture, timeline: null, blindSpots: null }).success).toBe(true);
+  });
+
+  it("rejects a wrong schema version", () => {
+    expect(LaymanReportSchema.safeParse({ ...reportFixture, schemaVersion: 2 }).success).toBe(false);
+  });
+
+  it("rejects unsafe source URLs", () => {
+    const bad = {
+      ...reportFixture,
+      timeline: { ...reportFixture.timeline!, sources: [{ title: "x", url: "javascript:alert(1)", domain: "x" }] },
+    };
+    expect(LaymanReportSchema.safeParse(bad).success).toBe(false);
+  });
+
+  it("clamps over-long model strings instead of failing", () => {
+    const parsed = TldrSchema.parse({ subject: "S".repeat(500), pitch: "p".repeat(5000), whyItMatters: "w", readingTimeSec: 60 });
+    expect(parsed.subject.length).toBeLessThanOrEqual(120);
+    expect(parsed.pitch.length).toBeLessThanOrEqual(700);
+    expect(parsed.pitch.endsWith("…")).toBe(true);
+  });
+
+  it("clamps over-long arrays", () => {
+    const section = { heading: "h", summary: "s", keyPoints: Array(20).fill("k"), timestamp: null, exploreQueries: [] };
+    const parsed = BreakdownSchema.parse({ sections: Array(30).fill(section) });
+    expect(parsed.sections).toHaveLength(12);
+    expect(parsed.sections[0]!.keyPoints).toHaveLength(6);
+  });
+
+  it("rejects empty required text and empty breakdowns", () => {
+    expect(TldrSchema.safeParse({ subject: "", pitch: "x".repeat(30), whyItMatters: "w", readingTimeSec: 1 }).success).toBe(false);
+    expect(BreakdownSchema.safeParse({ sections: [] }).success).toBe(false);
+  });
+
+  it("validates timestamp labels", () => {
+    expect(TimestampSchema.safeParse({ seconds: 5, label: "00:05" }).success).toBe(true);
+    expect(TimestampSchema.safeParse({ seconds: 5, label: "5 sec" }).success).toBe(false);
+  });
+});
+
+describe("timestamps", () => {
+  it("formats MM:SS and H:MM:SS", () => {
+    expect(formatTimestamp(65)).toBe("01:05");
+    expect(formatTimestamp(3723)).toBe("1:02:03");
+  });
+
+  it("clamps to duration and drops hallucinated offsets", () => {
+    expect(toTimestamp(93, 90)).toEqual({ seconds: 89, label: "01:29" }); // within 5s tolerance
+    expect(toTimestamp(100, 90)).toBeNull();
+    expect(toTimestamp(5000, 600)).toBeNull();
+    expect(toTimestamp(-3, null)).toBeNull();
+    expect(toTimestamp(null, 600)).toBeNull();
+    expect(toTimestamp(42.9, null)).toEqual({ seconds: 42, label: "00:42" });
+  });
+
+  it("estimates reading time with a 30s floor", () => {
+    expect(estimateReadingTimeSec("short")).toBe(30);
+    expect(estimateReadingTimeSec("word ".repeat(440))).toBe(120);
+  });
+});
+
+describe("Stage A model contract", () => {
+  it("produces a Gemini-safe JSON schema with subject first", () => {
+    const schema = toGeminiJsonSchema(StageAOutputSchema) as { properties: Record<string, unknown>; required: string[] };
+    const json = JSON.stringify(schema);
+    expect(json).not.toContain("$schema");
+    expect(json).not.toContain('"pattern"');
+    expect(json).not.toContain("9007199254740991");
+    expect(Object.keys(schema.properties)[0]).toBe("subject");
+    expect(schema.required).toContain("terms");
+  });
+
+  it("parses fenced JSON and rejects malformed output", () => {
+    expect(parseStageA("```json\n" + JSON.stringify(stageAFixture) + "\n```").subject).toBe(stageAFixture.subject);
+    expect(() => parseStageA('{"subject": "x"')).toThrow(expect.objectContaining({ code: "AI_INVALID_OUTPUT" }));
+    expect(() => parseStageA('{"subject": "x"}')).toThrow(expect.objectContaining({ code: "AI_INVALID_OUTPUT" }));
+  });
+
+  it("detects the subject only once it is complete in streamed partial JSON", () => {
+    expect(readPartialStageA('{"subject": "Large lang')).toEqual({});
+    expect(readPartialStageA('{"subject": "Large language models", "pit')).toMatchObject({ subject: "Large language models" });
+    expect(readPartialStageA('{"subject": "LLMs", "pitch": "AI chatbots are')).toEqual({ subject: "LLMs", pitch: "AI chatbots are" });
+    expect(readPartialStageA("not json at all")).toEqual({});
+  });
+
+  it("maps Stage A output: sorted timestamps for video, deduped jargon", () => {
+    const { breakdown, jargon, tldr } = mapStageA(stageAFixture, { withTimestamps: true, durationSec: 600 });
+    expect(breakdown.sections.map((s) => s.timestamp?.label)).toEqual(["00:12", "01:35"]);
+    expect(jargon.terms).toHaveLength(1);
+    expect(tldr.readingTimeSec).toBeGreaterThanOrEqual(30);
+    expect(digestOf(breakdown)).toContain("Thinking before answering");
+  });
+
+  it("drops timestamps for documents", () => {
+    const { breakdown } = mapStageA(stageAFixture, { withTimestamps: false, durationSec: null });
+    expect(breakdown.sections.every((s) => s.timestamp === null)).toBe(true);
+  });
+});

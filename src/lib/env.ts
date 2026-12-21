@@ -1,0 +1,80 @@
+import { z } from "zod";
+
+/**
+ * Server-side environment, validated once at first access.
+ * Never import this from a client component: it carries secrets.
+ */
+const emptyToUndefined = (v: unknown) => (typeof v === "string" && v.trim() === "" ? undefined : v);
+const optionalString = z.preprocess(emptyToUndefined, z.string().min(1).optional());
+const intWithDefault = (def: number) => z.preprocess(emptyToUndefined, z.coerce.number().int().positive().default(def));
+
+const ServerEnvSchema = z.object({
+  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+
+  GEMINI_API_KEY: optionalString,
+  GEMINI_VIDEO_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.8-flash")),
+  GEMINI_TEXT_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.8-flash")),
+  GEMINI_STRUCTURE_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.5-flash-lite")),
+  VIDEO_PROCESSING: z.preprocess(emptyToUndefined, z.enum(["agentic", "static"]).default("agentic")),
+
+  DATABASE_URL: z.preprocess(emptyToUndefined, z.string().default("file:./data/app.db")),
+  DATABASE_AUTH_TOKEN: optionalString,
+
+  SEARCH_PROVIDER: z.preprocess(
+    emptyToUndefined,
+    z.enum(["gemini", "serper", "tavily", "brave", "none"]).default("gemini"),
+  ),
+  SERPER_API_KEY: optionalString,
+  TAVILY_API_KEY: optionalString,
+  BRAVE_API_KEY: optionalString,
+
+  READER_PROVIDER: z.preprocess(emptyToUndefined, z.enum(["local", "jina", "firecrawl"]).default("local")),
+  JINA_API_KEY: optionalString,
+  FIRECRAWL_API_KEY: optionalString,
+
+  YOUTUBE_API_KEY: optionalString,
+
+  UPSTASH_REDIS_REST_URL: z.preprocess(emptyToUndefined, z.url().optional()),
+  UPSTASH_REDIS_REST_TOKEN: optionalString,
+  RATE_LIMIT_ANALYZE_PER_HOUR: intWithDefault(10),
+  RATE_LIMIT_SEARCH_PER_MIN: intWithDefault(20),
+
+  FETCH_TIMEOUT_MS: intWithDefault(10_000),
+  FETCH_MAX_BYTES: intWithDefault(5 * 1024 * 1024),
+  SSRF_ALLOWED_PORTS: z.preprocess(emptyToUndefined, z.string().default("80,443")),
+  TRUST_PROXY_HEADERS: z.preprocess(
+    emptyToUndefined,
+    z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((v) => v === "true"),
+  ),
+});
+
+export type ServerEnv = z.infer<typeof ServerEnvSchema>;
+
+let cached: ServerEnv | undefined;
+
+export function getEnv(): ServerEnv {
+  if (cached) return cached;
+  const parsed = ServerEnvSchema.safeParse(process.env);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.map((i) => `  - ${i.path.join(".")}: ${i.message}`).join("\n");
+    throw new Error(`Invalid environment configuration:\n${issues}`);
+  }
+  cached = parsed.data;
+  return cached;
+}
+
+/** Test helper: forget the memoised env so a test can change process.env. */
+export function resetEnvCache(): void {
+  cached = undefined;
+}
+
+export function allowedPorts(env: ServerEnv = getEnv()): Set<number> {
+  return new Set(
+    env.SSRF_ALLOWED_PORTS.split(",")
+      .map((p) => Number.parseInt(p.trim(), 10))
+      .filter((p) => Number.isInteger(p) && p > 0 && p < 65536),
+  );
+}

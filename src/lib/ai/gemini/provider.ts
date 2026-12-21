@@ -1,0 +1,338 @@
+import "server-only";
+import { MediaProcessing, type Content, type GenerateContentResponse, type Part } from "@google/genai";
+import { Allow, parse as parsePartialJson } from "partial-json";
+import type { z } from "zod";
+import { getEnv } from "@/lib/env";
+import { AppError } from "@/lib/errors";
+import { toGeminiJsonSchema } from "@/lib/ai/json-schema";
+import { withRetry } from "@/lib/retry";
+import {
+  answerPrompt,
+  blindSpotsResearchPrompt,
+  BlindSpotsOutputSchema,
+  STRUCTURE_SYSTEM_PROMPT,
+  StageAOutputSchema,
+  stageASystemPrompt,
+  stageAUserPrompt,
+  synthesizeFromSnippetsPrompt,
+  timelineResearchPrompt,
+  TimelineOutputSchema,
+  wrapMarkdownSource,
+  type SourceContext,
+  type StageAOutput,
+} from "@/lib/ai/prompts";
+import type {
+  AIProvider,
+  GroundedResult,
+  UnderstandCallbacks,
+  UnderstandInput,
+  UnderstandResult,
+} from "@/lib/ai/provider";
+import {
+  addUsage,
+  apiStatus,
+  geminiRetry,
+  getGemini,
+  groundingSources,
+  isRetryableGeminiError,
+  responseText,
+  toGeminiAppError,
+  usageOf,
+  type Usage,
+} from "./client";
+
+const STAGE_A_JSON_SCHEMA = toGeminiJsonSchema(StageAOutputSchema);
+const MIN_FALLBACK_DESCRIPTION = 300;
+
+function today(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+const COMPLETE_SUBJECT = /^\s*\{\s*"subject"\s*:\s*"((?:[^"\\]|\\.)*)"\s*,/;
+
+/** Pull a complete `subject` and a growing `pitch` out of streamed JSON text. */
+export function readPartialStageA(textSoFar: string): { subject?: string; pitch?: string } {
+  const out: { subject?: string; pitch?: string } = {};
+  // The subject is final once its closing quote and the following comma have arrived.
+  const m = COMPLETE_SUBJECT.exec(textSoFar);
+  if (m?.[1] !== undefined) {
+    try {
+      const subject = (JSON.parse(`"${m[1]}"`) as string).trim();
+      if (subject.length >= 2) out.subject = subject;
+    } catch {
+      // malformed escape: wait for the full parse
+    }
+  }
+  let parsed: unknown;
+  try {
+    parsed = parsePartialJson(textSoFar, Allow.ALL);
+  } catch {
+    return out;
+  }
+  if (parsed && typeof parsed === "object" && typeof (parsed as Record<string, unknown>).pitch === "string") {
+    out.pitch = (parsed as Record<string, string>).pitch;
+  }
+  return out;
+}
+
+export function parseStageA(raw: string): StageAOutput {
+  const cleaned = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/```$/, "");
+  let json: unknown;
+  try {
+    json = JSON.parse(cleaned);
+  } catch (e) {
+    throw new AppError("AI_INVALID_OUTPUT", "The AI returned an incomplete report. Please try again.", { cause: e });
+  }
+  const result = StageAOutputSchema.safeParse(json);
+  if (!result.success) {
+    throw new AppError("AI_INVALID_OUTPUT", "The AI returned a report in the wrong shape. Please try again.", {
+      cause: result.error,
+    });
+  }
+  return result.data;
+}
+
+export class GeminiProvider implements AIProvider {
+  private get env() {
+    return getEnv();
+  }
+
+  async understand(input: UnderstandInput, cb: UnderstandCallbacks, signal: AbortSignal): Promise<UnderstandResult> {
+    if (input.kind === "document") {
+      const { doc } = input;
+      const model = this.env.GEMINI_TEXT_MODEL;
+      const parts: Part[] =
+        doc.kind === "pdf"
+          ? [{ inlineData: { mimeType: "application/pdf", data: doc.base64 } }, { text: stageAUserPrompt(doc.title) }]
+          : [{ text: wrapMarkdownSource(doc.title, doc.finalUrl, doc.markdown) }, { text: stageAUserPrompt(doc.title) }];
+      return this.streamStageA(model, stageASystemPrompt(doc.kind), parts, "text", cb, signal);
+    }
+
+    const { watchUrl, meta } = input;
+    const model = this.env.GEMINI_VIDEO_MODEL;
+    const videoPart = (mode: MediaProcessing): Part => ({ fileData: { fileUri: watchUrl }, mediaProcessing: mode });
+    const userText: Part = { text: stageAUserPrompt(meta.title) };
+    const system = stageASystemPrompt("youtube");
+
+    const tryMode = async (mode: MediaProcessing, ingest: "agentic" | "static") =>
+      this.streamStageA(model, system, [videoPart(mode), userText], ingest, cb, signal);
+
+    // 1) Agentic → 2) static frame sampling → 3) metadata-only fallback.
+    const wantAgentic = this.env.VIDEO_PROCESSING === "agentic";
+    try {
+      return await tryMode(wantAgentic ? MediaProcessing.AGENTIC : MediaProcessing.STATIC, wantAgentic ? "agentic" : "static");
+    } catch (first) {
+      if (signal.aborted || !isVideoInputFailure(first)) throw toGeminiAppError(first, model);
+      if (wantAgentic) {
+        try {
+          return await tryMode(MediaProcessing.STATIC, "static");
+        } catch (second) {
+          if (signal.aborted || !isVideoInputFailure(second)) throw toGeminiAppError(second, model);
+        }
+      }
+    }
+
+    if ((meta.description?.length ?? 0) < MIN_FALLBACK_DESCRIPTION) {
+      throw new AppError(
+        "VIDEO_UNAVAILABLE",
+        "The AI couldn't watch this video (it may be too long, age-restricted or region-locked) and there isn't enough description text to analyze instead.",
+      );
+    }
+    const fallbackText = `Video title: ${meta.title}\nChannel: ${meta.author ?? "unknown"}\n\nCreator's description:\n<source>\n${meta.description}\n</source>`;
+    return this.streamStageA(
+      this.env.GEMINI_TEXT_MODEL,
+      stageASystemPrompt("fallback"),
+      [{ text: fallbackText }, userText],
+      "fallback",
+      cb,
+      signal,
+    );
+  }
+
+  private async streamStageA(
+    model: string,
+    systemInstruction: string,
+    parts: Part[],
+    ingestMode: UnderstandResult["ingestMode"],
+    cb: UnderstandCallbacks,
+    signal: AbortSignal,
+  ): Promise<UnderstandResult> {
+    const ai = getGemini();
+    const contents: Content[] = [{ role: "user", parts }];
+    let subjectSent = false;
+    let lastPitchLen = 0;
+
+    const run = async () => {
+      let text = "";
+      let last: GenerateContentResponse | undefined;
+      const stream = await ai.models.generateContentStream({
+        model,
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json",
+          responseJsonSchema: STAGE_A_JSON_SCHEMA,
+          temperature: 0.4,
+          abortSignal: signal,
+        },
+      });
+      for await (const chunk of stream) {
+        last = chunk;
+        const piece = responseText(chunk);
+        if (!piece) continue;
+        text += piece;
+        const partial = readPartialStageA(text);
+        if (partial.subject && !subjectSent) {
+          subjectSent = true;
+          cb.onSubject?.(partial.subject);
+        }
+        if (partial.pitch && partial.pitch.length - lastPitchLen >= 24) {
+          lastPitchLen = partial.pitch.length;
+          cb.onPitch?.(partial.pitch);
+        }
+      }
+      return { text, last };
+    };
+
+    // Retry transient failures only while nothing has been streamed to the user yet.
+    const { text, last } = await withRetry(run, {
+      attempts: 2,
+      baseDelayMs: 800,
+      signal,
+      shouldRetry: (e) => !subjectSent && isRetryableGeminiError(e),
+    });
+    const output = parseStageA(text);
+    if (!subjectSent) cb.onSubject?.(output.subject);
+    cb.onPitch?.(output.pitch);
+    return { output, ingestMode, modelId: model, usage: usageOf(last) };
+  }
+
+  /** Grounded research call followed by a cheap structuring call. */
+  private async groundedStructured<S extends z.ZodType>(
+    prompt: string,
+    schema: S,
+    signal: AbortSignal,
+    maxSources: number,
+  ): Promise<GroundedResult<z.infer<S>>> {
+    const ai = getGemini();
+    const researchModel = this.env.GEMINI_TEXT_MODEL;
+    const research = await geminiRetry(
+      () =>
+        ai.models.generateContent({
+          model: researchModel,
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          config: { tools: [{ googleSearch: {} }], temperature: 0.3, abortSignal: signal },
+        }),
+      signal,
+    ).catch((e: unknown) => {
+      throw toGeminiAppError(e, researchModel);
+    });
+    const notes = responseText(research);
+    if (!notes.trim()) throw new AppError("AI_INVALID_OUTPUT", "The research step returned nothing.");
+
+    const structured = await this.structure(notes, schema, signal);
+    return {
+      output: structured.output,
+      sources: groundingSources(research, maxSources),
+      usage: addUsage(usageOf(research), structured.usage),
+    };
+  }
+
+  private async structure<S extends z.ZodType>(
+    notes: string,
+    schema: S,
+    signal: AbortSignal,
+  ): Promise<{ output: z.infer<S>; usage: Usage }> {
+    const ai = getGemini();
+    const model = this.env.GEMINI_STRUCTURE_MODEL;
+    const res = await geminiRetry(
+      () =>
+        ai.models.generateContent({
+          model,
+          contents: [{ role: "user", parts: [{ text: `Research notes:\n${notes}` }] }],
+          config: {
+            systemInstruction: STRUCTURE_SYSTEM_PROMPT,
+            responseMimeType: "application/json",
+            responseJsonSchema: toGeminiJsonSchema(schema),
+            temperature: 0.1,
+            abortSignal: signal,
+          },
+        }),
+      signal,
+    ).catch((e: unknown) => {
+      throw toGeminiAppError(e, model);
+    });
+    let json: unknown;
+    try {
+      json = JSON.parse(responseText(res));
+    } catch (e) {
+      throw new AppError("AI_INVALID_OUTPUT", "The AI returned malformed research.", { cause: e });
+    }
+    const parsed = schema.safeParse(json);
+    if (!parsed.success) {
+      throw new AppError("AI_INVALID_OUTPUT", "The AI returned research in the wrong shape.", { cause: parsed.error });
+    }
+    return { output: parsed.data as z.infer<S>, usage: usageOf(res) };
+  }
+
+  researchTimeline(ctx: SourceContext, signal: AbortSignal) {
+    return this.groundedStructured(timelineResearchPrompt(ctx, today()), TimelineOutputSchema, signal, 10);
+  }
+
+  researchBlindSpots(ctx: SourceContext, digest: string, signal: AbortSignal) {
+    return this.groundedStructured(blindSpotsResearchPrompt(ctx, digest, today()), BlindSpotsOutputSchema, signal, 8);
+  }
+
+  async answer(query: string, context: string | undefined, signal: AbortSignal): Promise<GroundedResult<string>> {
+    const ai = getGemini();
+    const model = this.env.GEMINI_TEXT_MODEL;
+    const res = await geminiRetry(
+      () =>
+        ai.models.generateContent({
+          model,
+          contents: [{ role: "user", parts: [{ text: answerPrompt(query, context, today()) }] }],
+          config: { tools: [{ googleSearch: {} }], temperature: 0.3, abortSignal: signal },
+        }),
+      signal,
+      2,
+    ).catch((e: unknown) => {
+      throw toGeminiAppError(e, model);
+    });
+    return { output: responseText(res).trim(), sources: groundingSources(res, 8), usage: usageOf(res) };
+  }
+
+  async synthesize(query: string, snippets: string, signal: AbortSignal): Promise<string> {
+    const ai = getGemini();
+    const model = this.env.GEMINI_STRUCTURE_MODEL;
+    const res = await geminiRetry(
+      () =>
+        ai.models.generateContent({
+          model,
+          contents: [{ role: "user", parts: [{ text: synthesizeFromSnippetsPrompt(query, snippets) }] }],
+          config: { temperature: 0.2, abortSignal: signal },
+        }),
+      signal,
+      2,
+    ).catch((e: unknown) => {
+      throw toGeminiAppError(e, model);
+    });
+    return responseText(res).trim();
+  }
+}
+
+/** Errors that mean "this video couldn't be ingested this way", worth a fallback. */
+function isVideoInputFailure(e: unknown): boolean {
+  if (e instanceof AppError) return e.code === "AI_INVALID_OUTPUT";
+  const status = apiStatus(e);
+  // 404 is deliberately excluded: it means a wrong model name, which a fallback would only hide.
+  return status === 400 || status === 403 || status === 413 || status === 422;
+}
+
+let instance: AIProvider | undefined;
+export function getAIProvider(): AIProvider {
+  instance ??= new GeminiProvider();
+  return instance;
+}
+export function setAIProviderForTests(p: AIProvider | undefined): void {
+  instance = p;
+}

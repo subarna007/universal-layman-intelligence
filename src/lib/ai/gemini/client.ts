@@ -1,0 +1,120 @@
+import "server-only";
+import { ApiError, GoogleGenAI, type GenerateContentResponse } from "@google/genai";
+import { getEnv } from "@/lib/env";
+import { AppError } from "@/lib/errors";
+import { withRetry } from "@/lib/retry";
+import type { SourceRef } from "@/lib/schemas/report";
+
+let client: GoogleGenAI | undefined;
+
+export function getGemini(): GoogleGenAI {
+  const key = getEnv().GEMINI_API_KEY;
+  if (!key) {
+    throw new AppError("AI_NOT_CONFIGURED", "The AI engine isn't configured. Set GEMINI_API_KEY on the server.");
+  }
+  client ??= new GoogleGenAI({ apiKey: key });
+  return client;
+}
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(getEnv().GEMINI_API_KEY);
+}
+
+export function apiStatus(e: unknown): number | null {
+  if (e instanceof ApiError) return e.status;
+  if (typeof e === "object" && e !== null && "status" in e && typeof (e as { status: unknown }).status === "number") {
+    return (e as { status: number }).status;
+  }
+  return null;
+}
+
+export function isRetryableGeminiError(e: unknown): boolean {
+  if (e instanceof AppError) return e.retryable && e.code !== "RATE_LIMITED";
+  const status = apiStatus(e);
+  return status === null || status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+/** Map SDK errors onto user-safe AppErrors. */
+export function toGeminiAppError(e: unknown, modelId: string): AppError {
+  if (e instanceof AppError) return e;
+  if (e instanceof Error && (e.name === "AbortError" || e.name === "TimeoutError")) {
+    return new AppError("UPSTREAM_TIMEOUT", "The AI took too long to respond. Please try again.", { cause: e });
+  }
+  const status = apiStatus(e);
+  switch (status) {
+    case 400:
+      return new AppError("AI_FAILED", "The AI couldn't process this source.", { cause: e });
+    case 401:
+    case 403:
+      return new AppError("AI_NOT_CONFIGURED", "The AI key was rejected. Check GEMINI_API_KEY.", { cause: e });
+    case 404:
+      return new AppError("AI_NOT_CONFIGURED", `AI model "${modelId}" wasn't found. Check the model env vars.`, {
+        cause: e,
+      });
+    case 429:
+      return new AppError("AI_FAILED", "The AI service is busy right now. Please try again in a minute.", {
+        cause: e,
+        retryAfterSec: 60,
+      });
+    default:
+      return new AppError("AI_FAILED", "The AI service had a problem. Please try again.", { cause: e });
+  }
+}
+
+/** Retry wrapper tuned for Gemini calls. */
+export function geminiRetry<T>(fn: () => Promise<T>, signal: AbortSignal, attempts = 3): Promise<T> {
+  return withRetry(fn, { attempts, baseDelayMs: 800, maxDelayMs: 8_000, signal, shouldRetry: isRetryableGeminiError });
+}
+
+/** Concatenate visible answer text, skipping thought parts and tool-call parts. */
+export function responseText(res: GenerateContentResponse): string {
+  const parts = res.candidates?.[0]?.content?.parts ?? [];
+  return parts
+    .filter((p) => typeof p.text === "string" && !p.thought)
+    .map((p) => p.text)
+    .join("");
+}
+
+export interface Usage {
+  tokensIn: number;
+  tokensOut: number;
+}
+
+export function usageOf(res: GenerateContentResponse | undefined): Usage {
+  return {
+    tokensIn: res?.usageMetadata?.promptTokenCount ?? 0,
+    tokensOut: res?.usageMetadata?.candidatesTokenCount ?? 0,
+  };
+}
+
+export function addUsage(a: Usage, b: Usage): Usage {
+  return { tokensIn: a.tokensIn + b.tokensIn, tokensOut: a.tokensOut + b.tokensOut };
+}
+
+function domainOf(uri: string, title: string | undefined): string {
+  if (title && /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(title.trim())) return title.trim().toLowerCase();
+  try {
+    return new URL(uri).hostname.replace(/^www\./, "");
+  } catch {
+    return "source";
+  }
+}
+
+/**
+ * Source cards come only from grounding metadata so the model can never
+ * invent a link.
+ */
+export function groundingSources(res: GenerateContentResponse | undefined, max = 10): SourceRef[] {
+  const chunks = res?.candidates?.[0]?.groundingMetadata?.groundingChunks ?? [];
+  const seen = new Set<string>();
+  const out: SourceRef[] = [];
+  for (const chunk of chunks) {
+    const uri = chunk.web?.uri;
+    if (!uri || !/^https?:\/\//.test(uri) || seen.has(uri)) continue;
+    seen.add(uri);
+    const domain = domainOf(uri, chunk.web?.title);
+    out.push({ title: chunk.web?.title?.trim() || domain, url: uri, domain });
+    if (out.length >= max) break;
+  }
+  return out;
+}
