@@ -56,14 +56,48 @@ export function toGeminiAppError(e: unknown, modelId: string): AppError {
         cause: e,
         retryAfterSec: 60,
       });
+    case 500:
+    case 502:
+    case 503:
+    case 504:
+      return new AppError("AI_FAILED", "Gemini is overloaded right now. Please try again in a minute.", {
+        cause: e,
+        retryAfterSec: 30,
+      });
     default:
       return new AppError("AI_FAILED", "The AI service had a problem. Please try again.", { cause: e });
   }
 }
 
-/** Retry wrapper tuned for Gemini calls. */
+/** Temporary capacity problems worth retrying and then routing to another model. */
+export function isOverloadError(e: unknown): boolean {
+  const status = apiStatus(e);
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+/**
+ * Run with the primary model; if it is still overloaded after its own retries,
+ * run once more with the fallback model. `canFallback` lets streaming callers
+ * refuse once output has already reached the user.
+ */
+export async function runWithModelFallback<T>(
+  primary: string,
+  fallback: string | undefined,
+  run: (model: string) => Promise<T>,
+  canFallback: () => boolean = () => true,
+): Promise<T> {
+  try {
+    return await run(primary);
+  } catch (e) {
+    if (!fallback || fallback === primary || !isOverloadError(e) || !canFallback()) throw e;
+    console.warn(`[gemini] ${primary} overloaded (${apiStatus(e)}); retrying with ${fallback}`);
+    return run(fallback);
+  }
+}
+
+/** Retry wrapper tuned for Gemini calls: short backoff, retries only transient errors. */
 export function geminiRetry<T>(fn: () => Promise<T>, signal: AbortSignal, attempts = 3): Promise<T> {
-  return withRetry(fn, { attempts, baseDelayMs: 800, maxDelayMs: 8_000, signal, shouldRetry: isRetryableGeminiError });
+  return withRetry(fn, { attempts, baseDelayMs: 1_000, maxDelayMs: 4_000, signal, shouldRetry: isRetryableGeminiError });
 }
 
 /** Concatenate visible answer text, skipping thought parts and tool-call parts. */

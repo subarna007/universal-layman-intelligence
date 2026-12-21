@@ -14,8 +14,14 @@ const ServerEnvSchema = z.object({
   GEMINI_API_KEY: optionalString,
   GEMINI_VIDEO_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.8-flash")),
   GEMINI_TEXT_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.8-flash")),
+  // Used when the primary model is overloaded (429/5xx) after retries. Must support YouTube video.
+  GEMINI_FALLBACK_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.6-flash")),
+  // Per-call ceiling for the Stage A (source understanding) Gemini stream.
+  GEMINI_CALL_TIMEOUT_MS: intWithDefault(180_000),
   GEMINI_STRUCTURE_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.5-flash-lite")),
-  VIDEO_PROCESSING: z.preprocess(emptyToUndefined, z.enum(["agentic", "static"]).default("agentic")),
+  // auto: static (fast) for normal videos, agentic (token-efficient) for long ones.
+  VIDEO_PROCESSING: z.preprocess(emptyToUndefined, z.enum(["auto", "agentic", "static"]).default("auto")),
+  LONG_VIDEO_MINUTES: intWithDefault(20),
 
   // On Vercel only /tmp is writable: default there to a per-instance SQLite cache.
   // Set a Turso or Postgres URL for durable, shared storage.

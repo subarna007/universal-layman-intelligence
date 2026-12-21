@@ -144,3 +144,14 @@ describe("buildYouTubePart", () => {
     expect(staticPart).not.toHaveProperty("mediaProcessing");
   });
 });
+
+describe("videoModeOrder", () => {
+  it("uses fast static watching first for normal or unknown-length videos in auto mode", async () => {
+    const { videoModeOrder } = await import("@/lib/ai/gemini/provider");
+    expect(videoModeOrder("auto", null, 20)).toEqual(["static", "agentic"]);
+    expect(videoModeOrder("auto", 5 * 60, 20)).toEqual(["static", "agentic"]);
+    expect(videoModeOrder("auto", 45 * 60, 20)).toEqual(["agentic", "static"]);
+    expect(videoModeOrder("agentic", 60, 20)).toEqual(["agentic", "static"]);
+    expect(videoModeOrder("static", 3600, 20)).toEqual(["static", "agentic"]);
+  });
+});

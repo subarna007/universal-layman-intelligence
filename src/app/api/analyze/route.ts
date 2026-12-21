@@ -11,12 +11,12 @@ import { encodeComment, encodeEvent, type StreamEvent } from "@/lib/sse";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-/** Long videos can take a while; Vercel Fluid / Pro honours this. */
-export const maxDuration = 120;
+/** Video understanding can take minutes. 300 s is the Vercel Hobby maximum with Fluid compute. */
+export const maxDuration = 300;
 
 const HEARTBEAT_MS = 15_000;
-/** Leave headroom under maxDuration to persist the failure and close cleanly. */
-const HARD_TIMEOUT_MS = (maxDuration - 6) * 1000;
+/** Stop our own work 10 s before Vercel would, so the error is always sent and saved. */
+const HARD_TIMEOUT_MS = (maxDuration - 10) * 1000;
 
 export async function POST(req: Request): Promise<Response> {
   let body;
@@ -41,7 +41,11 @@ export async function POST(req: Request): Promise<Response> {
           closed = true;
         }
       };
-      const emit = (event: StreamEvent) => write(encodeEvent(event));
+      let finished = false; // a terminal `done` or `error` event has been sent
+      const emit = (event: StreamEvent) => {
+        if (event.type === "done" || event.type === "error") finished = true;
+        write(encodeEvent(event));
+      };
       write(encodeComment("stream-open"));
       const heartbeat = setInterval(() => write(encodeComment("heartbeat")), HEARTBEAT_MS);
 
@@ -62,9 +66,16 @@ export async function POST(req: Request): Promise<Response> {
         );
       } catch (e) {
         const err = toAppError(e);
-        if (err.code === "INTERNAL") console.error("[analyze]", err.cause ?? err);
+        if (err.code === "INTERNAL" || err.code === "UPSTREAM_TIMEOUT") console.error("[analyze]", err.code, err.cause ?? err);
         emit({ type: "error", data: err.toJSON() });
       } finally {
+        // Never let a stream end without telling the client how it ended.
+        if (!finished) {
+          emit({
+            type: "error",
+            data: { code: "INTERNAL", message: "The analysis stopped unexpectedly. Please try again.", retryable: true },
+          });
+        }
         clearInterval(heartbeat);
         closed = true;
         try {

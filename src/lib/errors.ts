@@ -63,8 +63,8 @@ export function isAppError(e: unknown): e is AppError {
 /** Convert anything thrown into an AppError without leaking internals. */
 export function toAppError(e: unknown): AppError {
   if (isAppError(e)) return e;
-  if (e instanceof Error && e.name === "AbortError") {
-    return new AppError("UPSTREAM_TIMEOUT", "The request took too long and was cancelled.", { cause: e });
+  if (e instanceof Error && (e.name === "AbortError" || e.name === "TimeoutError")) {
+    return new AppError("UPSTREAM_TIMEOUT", "This took too long and was stopped. Please try again.", { cause: e });
   }
   return new AppError("INTERNAL", "Something went wrong on our side. Please try again.", { cause: e });
 }

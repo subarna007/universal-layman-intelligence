@@ -1,7 +1,7 @@
 "use client";
 
 import { AlertTriangle, Check, FileText, Globe, Link2, RefreshCw, SquarePlay } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -21,6 +21,7 @@ const KIND_ICON = { youtube: SquarePlay, web: Globe, pdf: FileText } as const;
 export function ReportView({ state, onRefresh, onRetry }: { state: ReportStreamState; onRefresh: () => void; onRetry: () => void }) {
   const { meta, sections, phase } = state;
   const streaming = phase === "streaming";
+  const stopped = phase === "error";
   const subject = sections.tldr?.subject ?? null;
 
   return (
@@ -31,12 +32,15 @@ export function ReportView({ state, onRefresh, onRetry }: { state: ReportStreamS
         {state.error ? (
           <div role="alert" className="mb-8 flex flex-col gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-4 sm:flex-row sm:items-center">
             <AlertTriangle className="size-5 shrink-0 text-destructive" aria-hidden />
-            <p className="flex-1 text-sm">{state.error.message}</p>
-            {state.error.retryable ? (
-              <Button variant="outline" size="sm" onClick={onRetry}>
-                <RefreshCw /> Try again{state.error.retryAfterSec ? ` in ${state.error.retryAfterSec}s` : ""}
-              </Button>
-            ) : null}
+            <p className="flex-1 text-sm">
+              {state.error.message}
+              {state.error.retryAfterSec ? (
+                <span className="text-muted-foreground"> Waiting about {state.error.retryAfterSec}s usually helps.</span>
+              ) : null}
+            </p>
+            <Button variant="outline" size="sm" onClick={onRetry}>
+              <RefreshCw /> Try again
+            </Button>
           </div>
         ) : null}
 
@@ -48,10 +52,13 @@ export function ReportView({ state, onRefresh, onRetry }: { state: ReportStreamS
                   <YouTubePlayerSync videoId={meta.videoId} startSec={meta.startSec} title={meta.title} />
                 </div>
               ) : null}
-              <TldrCard tldr={sections.tldr} partialPitch={state.partialPitch} />
-              <CoreBreakdown breakdown={sections.breakdown} />
+              {/* Once a run has stopped, never leave skeletons for sections that won't arrive. */}
+              {!stopped || sections.tldr || state.partialPitch ? (
+                <TldrCard tldr={sections.tldr} partialPitch={state.partialPitch} />
+              ) : null}
+              {!stopped || sections.breakdown ? <CoreBreakdown breakdown={sections.breakdown} /> : null}
               <TimelineComparison timeline={sections.timeline} error={state.sectionErrors.timeline ?? (phase === "error" ? "Research stopped." : undefined)} />
-              <JargonDecoder jargon={sections.jargon} />
+              {!stopped || sections.jargon ? <JargonDecoder jargon={sections.jargon} /> : null}
               <BlindSpots data={sections.blindSpots} error={state.sectionErrors.blindSpots ?? (phase === "error" ? "The check stopped." : undefined)} />
             </div>
             <aside className="space-y-6 lg:sticky lg:top-20 lg:self-start">
@@ -61,12 +68,7 @@ export function ReportView({ state, onRefresh, onRetry }: { state: ReportStreamS
                 </div>
               ) : null}
               <DeepSearchPanel />
-              {streaming && state.stageMessage ? (
-                <p className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
-                  <span className="size-2 animate-pulse rounded-full bg-highlight" aria-hidden />
-                  {state.stageMessage}
-                </p>
-              ) : null}
+              {streaming && state.stageMessage ? <StageStatus message={state.stageMessage} /> : null}
             </aside>
           </div>
         )}
@@ -131,5 +133,28 @@ function ReportHeader({ state, onRefresh }: { state: ReportStreamState; onRefres
         </div>
       )}
     </header>
+  );
+}
+
+/** Live stage line with an elapsed timer, so long video runs never look frozen. */
+function StageStatus({ message }: { message: string }) {
+  const [startedAt] = useState(() => Date.now());
+  const [now, setNow] = useState(startedAt);
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const secs = Math.floor((now - startedAt) / 1000);
+  return (
+    <div className="space-y-1 text-sm text-muted-foreground">
+      <p className="flex items-center gap-2" aria-live="polite">
+        <span className="size-2 animate-pulse rounded-full bg-highlight" aria-hidden />
+        {message}
+        <span className="ml-auto font-mono text-xs tabular-nums">{secs}s</span>
+      </p>
+      {secs >= 45 ? (
+        <p className="text-xs">Videos and long pages can take a couple of minutes. You can keep reading as sections arrive.</p>
+      ) : null}
+    </div>
   );
 }

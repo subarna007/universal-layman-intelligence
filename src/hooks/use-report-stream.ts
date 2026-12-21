@@ -75,7 +75,11 @@ export function reportStreamReducer(state: ReportStreamState, action: Action): R
         ? {
             ...state,
             phase: "error",
-            error: { code: "STREAM_INTERRUPTED", message: "The connection dropped before the report finished.", retryable: true },
+            error: {
+              code: "STREAM_INTERRUPTED",
+              message: "The connection closed before the report finished. Please try again.",
+              retryable: true,
+            },
           }
         : state;
     case "event": {
@@ -99,6 +103,9 @@ export function reportStreamReducer(state: ReportStreamState, action: Action): R
     }
   }
 }
+
+/** Heartbeats arrive every 15 s; this much silence means the connection is dead. */
+export const STREAM_IDLE_TIMEOUT_MS = 45_000;
 
 export interface UseReportStream {
   state: ReportStreamState;
@@ -130,6 +137,17 @@ export function useReportStream(handlers: { onMeta?: (m: SourceMeta) => void; on
       dispatch({ type: "start" });
 
       void (async () => {
+        // Watchdog: any byte (including heartbeat comments) resets it.
+        let stalled = false;
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        const resetIdle = () => {
+          clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            stalled = true;
+            controller.abort();
+          }, STREAM_IDLE_TIMEOUT_MS);
+        };
+        resetIdle();
         try {
           const res = await fetch("/api/analyze", {
             method: "POST",
@@ -141,7 +159,14 @@ export function useReportStream(handlers: { onMeta?: (m: SourceMeta) => void; on
             const body = (await res.json().catch(() => null)) as { error?: StreamError } | null;
             dispatch({
               type: "fail",
-              error: body?.error ?? { code: "HTTP_ERROR", message: `Request failed (${res.status}).`, retryable: res.status >= 500 },
+              error: body?.error ?? {
+                code: "HTTP_ERROR",
+                message:
+                  res.status === 504
+                    ? "The server ran out of time. Please try again."
+                    : `Request failed (${res.status}). Please try again.`,
+                retryable: true,
+              },
             });
             return;
           }
@@ -150,6 +175,7 @@ export function useReportStream(handlers: { onMeta?: (m: SourceMeta) => void; on
           for (;;) {
             const { value, done } = await reader.read();
             if (done) break;
+            resetIdle();
             for (const event of parser.push(value)) {
               dispatch({ type: "event", event });
               if (event.type === "meta") handlersRef.current.onMeta?.(event.data);
@@ -158,7 +184,14 @@ export function useReportStream(handlers: { onMeta?: (m: SourceMeta) => void; on
           }
           dispatch({ type: "streamEnded" });
         } catch (e) {
-          if (controller.signal.aborted) return;
+          if (stalled) {
+            dispatch({
+              type: "fail",
+              error: { code: "STREAM_STALLED", message: "The connection went quiet and was stopped. Please try again.", retryable: true },
+            });
+            return;
+          }
+          if (controller.signal.aborted) return; // cancelled by the user or a new request
           dispatch({
             type: "fail",
             error: {
@@ -167,6 +200,8 @@ export function useReportStream(handlers: { onMeta?: (m: SourceMeta) => void; on
               retryable: true,
             },
           });
+        } finally {
+          clearTimeout(idleTimer);
         }
       })();
     },

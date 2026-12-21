@@ -36,7 +36,7 @@ flowchart LR
 
 | Layer | Where | Notes |
 | --- | --- | --- |
-| Routes | `src/app/api/*` | Thin handlers. `/api/analyze` streams SSE with a 15 s heartbeat and `maxDuration = 120`. |
+| Routes | `src/app/api/*` | Thin handlers. `/api/analyze` streams SSE with a 15 s heartbeat and `maxDuration = 300`. |
 | Ingestion | `src/lib/ingest/` | URL normalization, SSRF guard, pluggable readers (`local`, `jina`, `firecrawl`), YouTube metadata. |
 | AI | `src/lib/ai/` | `AIProvider` interface; Gemini implementation in `gemini/`. The pipeline is vendor-agnostic. |
 | Search | `src/lib/search/` | `SearchProvider` interface, four providers, a zero-key Google link builder and a 24 h cache. |
@@ -45,11 +45,12 @@ flowchart LR
 
 ### How the report streams
 
-1. **Stage A** sends the video (YouTube URL with `mediaProcessing: AGENTIC`), the PDF bytes or the article's Markdown to Gemini with a strict JSON schema, and streams the response.
+1. **Stage A** sends the video (YouTube URL; static watching for normal videos, `mediaProcessing: AGENTIC` for long ones), the PDF bytes or the article's Markdown to Gemini with a strict JSON schema, and streams the response.
 2. As soon as the streamed JSON contains a complete `subject`, **Stage B timeline research** starts in parallel using Google Search grounding. It gets both the source title and the subject so it stays on topic.
 3. When Stage A finishes, the TL;DR, breakdown and jargon sections are validated and sent. **Blind-spot research** then runs against the full breakdown.
 4. Grounded notes are converted to strict JSON by a cheap Flash-Lite call. Source cards come only from grounding metadata, so links can never be invented by the model.
-5. If Stage B fails, its section is replaced by a clear message. The rest of the report still arrives and is cached.
+5. Gemini calls retry 429/5xx with short backoff, then switch once to `GEMINI_FALLBACK_MODEL`. Every stream ends with a `done` or `error` event, and the browser treats 45 s of silence (heartbeats included) as a dead connection, so the UI never stays stuck loading.
+6. If Stage B fails, its section is replaced by a clear message. The rest of the report still arrives and is cached.
 
 ### Security
 
@@ -86,8 +87,11 @@ Only `GEMINI_API_KEY` is required. Everything is validated at startup by `src/li
 | `GEMINI_API_KEY` | — | **Required.** Google AI Studio key. |
 | `GEMINI_VIDEO_MODEL` | `gemini-3.8-flash` | Model that watches YouTube videos. Must support agentic video. |
 | `GEMINI_TEXT_MODEL` | `gemini-3.8-flash` | Articles, PDFs, grounded research and search answers. |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.6-flash` | Used when a model is overloaded (429/5xx) after retries. Must support YouTube video. |
+| `GEMINI_CALL_TIMEOUT_MS` | `180000` | Time limit for one source-understanding call. The whole request stops at 290 s. |
 | `GEMINI_STRUCTURE_MODEL` | `gemini-3.5-flash-lite` | Converts research notes to strict JSON. |
-| `VIDEO_PROCESSING` | `agentic` | `agentic` or `static`. Agentic falls back to static, then to the description. |
+| `VIDEO_PROCESSING` | `auto` | `auto` uses fast static watching for normal videos and token-saving agentic mode for long ones; `agentic` or `static` forces a mode. Each falls back to the other, then to the description. |
+| `LONG_VIDEO_MINUTES` | `20` | In `auto` mode, videos longer than this use agentic mode (needs `YOUTUBE_API_KEY` to know the duration). |
 | `DATABASE_URL` | `file:./data/app.db` | SQLite file, `libsql://…` (Turso) or `postgres://…`. |
 | `DATABASE_AUTH_TOKEN` | — | Turso auth token. |
 | `SEARCH_PROVIDER` | `gemini` | `gemini`, `serper`, `tavily`, `brave` or `none`. |
@@ -112,7 +116,7 @@ Vercel's filesystem is ephemeral, so use a hosted database:
 1. Create a free [Turso](https://turso.tech) database (`libsql://…` + token) or any Postgres (Neon, Supabase).
 2. Set `GEMINI_API_KEY`, `DATABASE_URL`, `DATABASE_AUTH_TOKEN` (Turso).
 3. Add Upstash Redis so rate limits are shared across instances.
-4. `/api/analyze` declares `maxDuration = 120`. Check that your Vercel plan allows functions to run that long.
+4. `/api/analyze` declares `maxDuration = 300`, the Hobby plan maximum with Fluid compute.
 
 Migrations run automatically on the first request.
 

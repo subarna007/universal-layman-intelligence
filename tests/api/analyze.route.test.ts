@@ -33,8 +33,8 @@ afterEach(() => {
 });
 
 describe("POST /api/analyze — input validation", () => {
-  it("declares a 120s max duration", () => {
-    expect(route.maxDuration).toBe(120);
+  it("declares a 300s max duration", () => {
+    expect(route.maxDuration).toBe(300);
   });
 
   it("rejects non-JSON bodies with 400", async () => {
@@ -240,5 +240,34 @@ describe("POST /api/analyze — configuration", () => {
     expect(errorOf(events)?.code).toBe("AI_NOT_CONFIGURED");
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(await repos.reports.getByHash(normalizeUrl(VIDEO).hash)).toBeNull();
+  });
+});
+
+describe("POST /api/analyze — timeouts and overload", () => {
+  it("turns a Gemini timeout into a clear retryable error event", async () => {
+    setAIProviderForTests(
+      fakeAI({
+        understand: async () => {
+          throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+        },
+      }).ai,
+    );
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { events } = await readSse(await route.POST(jsonRequest("/api/analyze", { url: VIDEO })));
+    expect(events.at(-1)).toMatchObject({ type: "error", data: { code: "UPSTREAM_TIMEOUT", retryable: true } });
+  });
+
+  it("reports a 503 overload as retryable instead of a generic failure", async () => {
+    const { toGeminiAppError } = await import("@/lib/ai/gemini/client");
+    setAIProviderForTests(
+      fakeAI({
+        understand: async () => {
+          throw toGeminiAppError(Object.assign(new Error("overloaded"), { status: 503 }), "m");
+        },
+      }).ai,
+    );
+    const { events } = await readSse(await route.POST(jsonRequest("/api/analyze", { url: VIDEO })));
+    expect(events.at(-1)).toMatchObject({ type: "error", data: { code: "AI_FAILED", retryable: true, retryAfterSec: 30 } });
+    expect((events.at(-1)!.data as { message: string }).message).toMatch(/overloaded/);
   });
 });

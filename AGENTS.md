@@ -78,7 +78,7 @@ src/components/report/                 Report UI; client state lives in src/hook
 - Icons: `lucide-react` only.
 - Tests: Vitest in `tests/`. Use `tests/db.ts` (in-memory SQLite with real migrations) and `fakeAI()` from `tests/fixtures.ts`. Never hit real networks in tests; stub `fetch` with `vi.stubGlobal`.
 - Test hooks: `setRepositoriesForTests`, `setAIProviderForTests`, `setRateLimiterForTests`.
-- `/api/analyze` must keep `export const maxDuration = 120` and the 15 s SSE heartbeat.
+- `/api/analyze` must keep `export const maxDuration = 300` (Vercel Hobby maximum) and the 15 s SSE heartbeat.
 
 ## Adding things
 

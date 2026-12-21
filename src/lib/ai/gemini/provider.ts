@@ -35,6 +35,7 @@ import {
   getGemini,
   groundingSources,
   isRetryableGeminiError,
+  runWithModelFallback,
   responseText,
   toGeminiAppError,
   usageOf,
@@ -118,25 +119,19 @@ export class GeminiProvider implements AIProvider {
       this.streamStageA(model, system, [videoPart(mode), userText], mode, cb, signal);
 
     // 1) Agentic → 2) static frame sampling → 3) metadata-only fallback.
-    const wantAgentic = this.env.VIDEO_PROCESSING === "agentic";
+    const order = videoModeOrder(this.env.VIDEO_PROCESSING, meta.durationSec, this.env.LONG_VIDEO_MINUTES);
     const failures: string[] = [];
     const note = (mode: string, e: unknown) => {
       const reason = describeGeminiError(e);
       failures.push(`${mode}: ${reason}`);
       console.warn(`[video] ${mode} ingestion failed for ${watchUrl} on ${model}: ${reason}`);
     };
-    try {
-      return await tryMode(wantAgentic ? "agentic" : "static");
-    } catch (first) {
-      note(wantAgentic ? "agentic" : "static", first);
-      if (signal.aborted || !isVideoInputFailure(first)) throw toGeminiAppError(first, model);
-      if (wantAgentic) {
-        try {
-          return await tryMode("static");
-        } catch (second) {
-          note("static", second);
-          if (signal.aborted || !isVideoInputFailure(second)) throw toGeminiAppError(second, model);
-        }
+    for (const mode of order) {
+      try {
+        return await tryMode(mode);
+      } catch (e) {
+        note(mode, e);
+        if (signal.aborted || !isVideoInputFailure(e)) throw toGeminiAppError(e, model);
       }
     }
 
@@ -171,18 +166,20 @@ export class GeminiProvider implements AIProvider {
     let subjectSent = false;
     let lastPitchLen = 0;
 
-    const run = async () => {
+    // Each attempt gets its own ceiling so one stuck call can't eat the whole request.
+    const run = async (modelName: string) => {
       let text = "";
       let last: GenerateContentResponse | undefined;
+      const callSignal = AbortSignal.any([signal, AbortSignal.timeout(this.env.GEMINI_CALL_TIMEOUT_MS)]);
       const stream = await ai.models.generateContentStream({
-        model,
+        model: modelName,
         contents,
         config: {
           systemInstruction,
           responseMimeType: "application/json",
           responseJsonSchema: STAGE_A_JSON_SCHEMA,
           temperature: 0.4,
-          abortSignal: signal,
+          abortSignal: callSignal,
         },
       });
       for await (const chunk of stream) {
@@ -203,17 +200,38 @@ export class GeminiProvider implements AIProvider {
       return { text, last };
     };
 
-    // Retry transient failures only while nothing has been streamed to the user yet.
-    const { text, last } = await withRetry(run, {
-      attempts: 2,
-      baseDelayMs: 800,
-      signal,
-      shouldRetry: (e) => !subjectSent && isRetryableGeminiError(e),
-    });
+    // Retry 429/5xx with short backoff, then switch to the fallback model —
+    // both only while nothing has been streamed to the user yet.
+    let modelUsed = model;
+    const { text, last } = await runWithModelFallback(
+      model,
+      this.env.GEMINI_FALLBACK_MODEL,
+      (m) => {
+        modelUsed = m;
+        return withRetry(() => run(m), {
+          attempts: 3,
+          baseDelayMs: 1_000,
+          maxDelayMs: 4_000,
+          signal,
+          shouldRetry: (e) => !subjectSent && isRetryableGeminiError(e) && !isTimeout(e),
+        });
+      },
+      () => !subjectSent && !signal.aborted,
+    );
     const output = parseStageA(text);
     if (!subjectSent) cb.onSubject?.(output.subject);
     cb.onPitch?.(output.pitch);
-    return { output, ingestMode, modelId: model, usage: usageOf(last) };
+    return { output, ingestMode, modelId: modelUsed, usage: usageOf(last) };
+  }
+
+  /** Retry a non-streaming call on 429/5xx, then try the fallback model once. */
+  private withFallback<T>(primary: string, signal: AbortSignal, call: (model: string) => Promise<T>): Promise<T> {
+    return runWithModelFallback(
+      primary,
+      this.env.GEMINI_FALLBACK_MODEL,
+      (m) => geminiRetry(() => call(m), signal),
+      () => !signal.aborted,
+    );
   }
 
   /** Grounded research call followed by a cheap structuring call. */
@@ -225,14 +243,12 @@ export class GeminiProvider implements AIProvider {
   ): Promise<GroundedResult<z.infer<S>>> {
     const ai = getGemini();
     const researchModel = this.env.GEMINI_TEXT_MODEL;
-    const research = await geminiRetry(
-      () =>
+    const research = await this.withFallback(researchModel, signal, (m) =>
         ai.models.generateContent({
-          model: researchModel,
+          model: m,
           contents: [{ role: "user", parts: [{ text: prompt }] }],
           config: { tools: [{ googleSearch: {} }], temperature: 0.3, abortSignal: signal },
         }),
-      signal,
     ).catch((e: unknown) => {
       throw toGeminiAppError(e, researchModel);
     });
@@ -254,10 +270,9 @@ export class GeminiProvider implements AIProvider {
   ): Promise<{ output: z.infer<S>; usage: Usage }> {
     const ai = getGemini();
     const model = this.env.GEMINI_STRUCTURE_MODEL;
-    const res = await geminiRetry(
-      () =>
+    const res = await this.withFallback(model, signal, (m) =>
         ai.models.generateContent({
-          model,
+          model: m,
           contents: [{ role: "user", parts: [{ text: `Research notes:\n${notes}` }] }],
           config: {
             systemInstruction: STRUCTURE_SYSTEM_PROMPT,
@@ -267,7 +282,6 @@ export class GeminiProvider implements AIProvider {
             abortSignal: signal,
           },
         }),
-      signal,
     ).catch((e: unknown) => {
       throw toGeminiAppError(e, model);
     });
@@ -295,15 +309,12 @@ export class GeminiProvider implements AIProvider {
   async answer(query: string, context: string | undefined, signal: AbortSignal): Promise<GroundedResult<string>> {
     const ai = getGemini();
     const model = this.env.GEMINI_TEXT_MODEL;
-    const res = await geminiRetry(
-      () =>
+    const res = await this.withFallback(model, signal, (m) =>
         ai.models.generateContent({
-          model,
+          model: m,
           contents: [{ role: "user", parts: [{ text: answerPrompt(query, context, today()) }] }],
           config: { tools: [{ googleSearch: {} }], temperature: 0.3, abortSignal: signal },
         }),
-      signal,
-      2,
     ).catch((e: unknown) => {
       throw toGeminiAppError(e, model);
     });
@@ -313,20 +324,34 @@ export class GeminiProvider implements AIProvider {
   async synthesize(query: string, snippets: string, signal: AbortSignal): Promise<string> {
     const ai = getGemini();
     const model = this.env.GEMINI_STRUCTURE_MODEL;
-    const res = await geminiRetry(
-      () =>
+    const res = await this.withFallback(model, signal, (m) =>
         ai.models.generateContent({
-          model,
+          model: m,
           contents: [{ role: "user", parts: [{ text: synthesizeFromSnippetsPrompt(query, snippets) }] }],
           config: { temperature: 0.2, abortSignal: signal },
         }),
-      signal,
-      2,
     ).catch((e: unknown) => {
       throw toGeminiAppError(e, model);
     });
     return responseText(res).trim();
   }
+}
+
+/**
+ * Which video modes to try, in order. Static (fixed frame sampling) is Gemini's
+ * default YouTube path and the fastest for normal-length videos; agentic
+ * (model-driven navigation) cuts tokens on long videos but takes longer.
+ * Each mode falls back to the other if the API rejects the input.
+ */
+export function videoModeOrder(
+  setting: "auto" | "agentic" | "static",
+  durationSec: number | null,
+  longVideoMinutes: number,
+): ("agentic" | "static")[] {
+  if (setting === "agentic") return ["agentic", "static"];
+  if (setting === "static") return ["static", "agentic"];
+  const isLong = durationSec !== null && durationSec > longVideoMinutes * 60;
+  return isLong ? ["agentic", "static"] : ["static", "agentic"];
 }
 
 /**
@@ -352,6 +377,10 @@ export function describeGeminiError(e: unknown): string {
   if (e instanceof AppError) message = `${e.code}: ${e.message}`;
   message = message.replace(/key=[^&\s"]+/gi, "key=REDACTED").replace(/\s+/g, " ").trim().slice(0, 240);
   return status ? `${status} ${message}` : message;
+}
+
+function isTimeout(e: unknown): boolean {
+  return e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError");
 }
 
 /** Errors that mean "this video couldn't be ingested this way", worth a fallback. */
