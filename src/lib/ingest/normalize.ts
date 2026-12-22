@@ -131,7 +131,6 @@ export function normalizeUrl(input: string): NormalizedUrl {
   }
 
   const canonical = new URL(url.toString());
-  canonical.hostname = host;
   canonical.hash = "";
   if (
     (canonical.protocol === "https:" && canonical.port === "443") ||
@@ -148,6 +147,10 @@ export function normalizeUrl(input: string): NormalizedUrl {
     canonical.pathname = canonical.pathname.replace(/\/+$/, "");
   }
 
+  // Some sites only answer on www., so fetch the host as given and drop www.
+  // from the cache identity alone.
   const normalizedUrl = canonical.toString();
-  return { kind: "web", normalizedUrl, hash: sha256Hex(normalizedUrl), url: canonical, videoId: null, startSec: null };
+  const identity = new URL(normalizedUrl);
+  identity.hostname = host;
+  return { kind: "web", normalizedUrl, hash: sha256Hex(identity.toString()), url: canonical, videoId: null, startSec: null };
 }

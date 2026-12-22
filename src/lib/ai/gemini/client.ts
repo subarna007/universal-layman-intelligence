@@ -1,5 +1,5 @@
 import "server-only";
-import { ApiError, GoogleGenAI, type GenerateContentResponse } from "@google/genai";
+import { GoogleGenAI, type GenerateContentResponse } from "@google/genai";
 import { getEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
 import { withRetry } from "@/lib/retry";
@@ -20,12 +20,36 @@ export function isGeminiConfigured(): boolean {
   return Boolean(getEnv().GEMINI_API_KEY);
 }
 
+const STATUS_NAMES: Record<string, number> = {
+  INVALID_ARGUMENT: 400,
+  FAILED_PRECONDITION: 400,
+  UNAUTHENTICATED: 401,
+  PERMISSION_DENIED: 403,
+  NOT_FOUND: 404,
+  RESOURCE_EXHAUSTED: 429,
+  INTERNAL: 500,
+  UNAVAILABLE: 503,
+  DEADLINE_EXCEEDED: 504,
+};
+
+/**
+ * HTTP status of a Gemini failure, or null.
+ *
+ * An error raised before the stream opens carries a numeric `status`. One that
+ * arrives as the first event *inside* the stream does not: the SDK throws
+ * `got status: UNAVAILABLE. {"error":{"code":503,...}}`, so read the body too.
+ */
 export function apiStatus(e: unknown): number | null {
-  if (e instanceof ApiError) return e.status;
-  if (typeof e === "object" && e !== null && "status" in e && typeof (e as { status: unknown }).status === "number") {
-    return (e as { status: number }).status;
-  }
-  return null;
+  if (typeof e !== "object" || e === null) return null;
+  const status = (e as { status?: unknown }).status;
+  if (typeof status === "number" && status >= 400) return status;
+  if (typeof status === "string" && STATUS_NAMES[status]) return STATUS_NAMES[status];
+  if (!(e instanceof Error) || e instanceof AppError) return null;
+  const code = /\\?"code\\?"\s*:\s*(\d{3})/.exec(e.message)?.[1];
+  if (code) return Number(code);
+  const name = /got status:\s*(\d{3}|[A-Z_]+)/.exec(e.message)?.[1];
+  if (!name) return null;
+  return /^\d+$/.test(name) ? Number(name) : (STATUS_NAMES[name] ?? null);
 }
 
 export function isRetryableGeminiError(e: unknown): boolean {

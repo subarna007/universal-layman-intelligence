@@ -1,11 +1,9 @@
 "use client";
 
-import { Network, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import type { Graph } from "@/lib/schemas/report";
-import { cn } from "@/lib/utils";
 import { useDeepSearch } from "./report-context";
 import { SectionHeading } from "./SectionHeading";
 
@@ -56,38 +54,58 @@ export function layoutGraph(graph: Graph): Placed[] {
   return placed;
 }
 
-export function KnowledgeGraph({ graph, pending }: { graph: Graph | undefined; pending: boolean }) {
+const boxOf = (n: Placed) => ({ w: n.center ? 164 : 138, h: n.lines.length > 1 ? 50 : 36 });
+
+/** A line to or from the centre is straight; one between outer boxes bows around the centre. */
+export function routeEdge(a: Placed, b: Placed): { d: string; labelX: number; labelY: number } {
+  let cx = (a.x + b.x) / 2;
+  let cy = (a.y + b.y) / 2;
+  if (!a.center && !b.center) {
+    let ox = cx - CX;
+    let oy = cy - CY;
+    const dist = Math.hypot(ox, oy);
+    if (dist < 1) {
+      // Opposite boxes: go round the side.
+      ox = -(b.y - a.y);
+      oy = b.x - a.x;
+    }
+    const len = Math.hypot(ox, oy) || 1;
+    const push = Math.max(24, 230 - dist * 1.4);
+    cx += (ox / len) * push;
+    cy += (oy / len) * push;
+  }
+  // Stop at the edge of the target box, so the arrowhead is never hidden under it.
+  const dx = cx - b.x;
+  const dy = cy - b.y;
+  const { w, h } = boxOf(b);
+  const reach = Math.min(1, Math.min((w / 2 + 3) / (Math.abs(dx) || 1e-6), (h / 2 + 3) / (Math.abs(dy) || 1e-6)));
+  const ex = b.x + dx * reach;
+  const ey = b.y + dy * reach;
+  return {
+    d: `M${a.x},${a.y} Q${cx},${cy} ${ex},${ey}`,
+    labelX: (a.x + 2 * cx + b.x) / 4,
+    labelY: (a.y + 2 * cy + b.y) / 4,
+  };
+}
+
+export function KnowledgeGraph({ graph }: { graph: Graph }) {
   const { search } = useDeepSearch();
-  const nodes = useMemo(() => (graph ? layoutGraph(graph) : []), [graph]);
+  const nodes = useMemo(() => layoutGraph(graph), [graph]);
   const byId = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
   const [selected, setSelected] = useState<string | null>(null);
   const active = selected ? byId.get(selected) : nodes[0];
-
-  if (!graph) {
-    if (!pending) return null;
-    return (
-      <section aria-label="Knowledge graph">
-        <SectionHeading icon={Network} eyebrow="Knowledge graph" title="How the ideas connect" />
-        <Skeleton className="aspect-[720/440] w-full rounded-2xl" />
-      </section>
-    );
-  }
 
   const connected = (id: string) =>
     !selected || id === selected || graph.edges.some((e) => (e.from === selected && e.to === id) || (e.to === selected && e.from === id));
 
   return (
     <section aria-label="Knowledge graph">
-      <SectionHeading
-        icon={Network}
-        eyebrow="Knowledge graph"
-        title="How the ideas connect"
-        aside={<span className="text-sm text-muted-foreground">Tap a concept to focus it</span>}
-      />
-      <div className="overflow-hidden rounded-2xl border bg-card shadow-xs">
+      <SectionHeading title="How the ideas connect" hint="Tap an idea to see its links." />
+      <div className="overflow-hidden rounded-xl border">
+        <div className="overflow-x-auto">
         <svg
           viewBox={`0 0 ${W} ${H}`}
-          className="block h-auto w-full select-none"
+          className="block h-auto w-full min-w-[34rem] select-none"
           role="img"
           aria-label={`Concept map of ${nodes[0]?.label ?? "the source"}`}
         >
@@ -100,22 +118,14 @@ export function KnowledgeGraph({ graph, pending }: { graph: Graph | undefined; p
             const a = byId.get(e.from);
             const b = byId.get(e.to);
             if (!a || !b) return null;
-            // Stop the line short of the target box so the arrowhead stays visible.
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const len = Math.hypot(dx, dy) || 1;
-            const pad = b.center ? 62 : 54;
-            const ex = b.x - (dx / len) * pad;
-            const ey = b.y - (dy / len) * (pad * 0.55);
+            const route = routeEdge(a, b);
             const lit = !selected || e.from === selected || e.to === selected;
-            const mx = (a.x + b.x) / 2;
-            const my = (a.y + b.y) / 2;
             return (
               <g key={`${e.from}-${e.to}`} className="transition-opacity" opacity={lit ? 1 : 0.15}>
-                <line x1={a.x} y1={a.y} x2={ex} y2={ey} stroke="var(--border)" strokeWidth={1.5} markerEnd="url(#kg-arrow)" />
+                <path d={route.d} fill="none" stroke="var(--input)" strokeWidth={1.5} markerEnd="url(#kg-arrow)" />
                 <text
-                  x={mx}
-                  y={my - 4}
+                  x={route.labelX}
+                  y={route.labelY - 4}
                   textAnchor="middle"
                   fontSize={11}
                   fill="var(--muted-foreground)"
@@ -129,8 +139,7 @@ export function KnowledgeGraph({ graph, pending }: { graph: Graph | undefined; p
             );
           })}
           {nodes.map((n) => {
-            const w = n.center ? 164 : 138;
-            const h = n.lines.length > 1 ? 50 : 36;
+            const { w, h } = boxOf(n);
             const isSel = selected === n.id;
             return (
               <g
@@ -153,9 +162,9 @@ export function KnowledgeGraph({ graph, pending }: { graph: Graph | undefined; p
                   width={w}
                   height={h}
                   rx={12}
-                  fill={n.center ? "var(--primary)" : "var(--background)"}
-                  stroke={isSel ? "var(--highlight)" : n.center ? "var(--primary)" : "var(--border)"}
-                  strokeWidth={isSel ? 2.5 : 1.5}
+                  fill={isSel || (n.center && !selected) ? "var(--marker)" : "var(--background)"}
+                  stroke="var(--foreground)"
+                  strokeWidth={1.25}
                 />
                 {n.lines.map((line, i) => (
                   <text
@@ -165,7 +174,7 @@ export function KnowledgeGraph({ graph, pending }: { graph: Graph | undefined; p
                     textAnchor="middle"
                     fontSize={13}
                     fontWeight={n.center ? 600 : 500}
-                    fill={n.center ? "var(--primary-foreground)" : "var(--foreground)"}
+                    fill={isSel || (n.center && !selected) ? "var(--marker-ink)" : "var(--foreground)"}
                   >
                     {line}
                   </text>
@@ -174,9 +183,10 @@ export function KnowledgeGraph({ graph, pending }: { graph: Graph | undefined; p
             );
           })}
         </svg>
+        </div>
         {active ? (
           <div className="flex flex-col gap-3 border-t p-4 sm:flex-row sm:items-center">
-            <p className={cn("flex-1 text-sm leading-relaxed")}>
+            <p className="flex-1 text-sm leading-relaxed">
               <span className="font-semibold">{active.label}: </span>
               <span className="text-muted-foreground">{active.detail}</span>
             </p>

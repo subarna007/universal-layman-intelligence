@@ -1,35 +1,35 @@
-import { Coffee } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Tldr } from "@/lib/schemas/report";
-import { ExploreChip } from "./ExploreChip";
+import type { JargonTerm, Tldr } from "@/lib/schemas/report";
+import { JargonText } from "./JargonText";
 
-export function TldrCard({ tldr, partialPitch }: { tldr: Tldr | undefined; partialPitch: string | null }) {
-  const pitch = tldr?.pitch ?? partialPitch;
+/** Split off the first sentence, so the one line that matters can be marked. */
+export function firstSentence(text: string): [string, string] {
+  const m = /^.+?[.!?](?=\s|$)/s.exec(text);
+  return m ? [m[0], text.slice(m[0].length)] : [text, ""];
+}
+
+export function TldrCard({ tldr, partialPitch, terms }: { tldr: Tldr | undefined; partialPitch: string | null; terms: readonly JargonTerm[] }) {
+  if (!tldr) {
+    return partialPitch ? (
+      <p className="typing-caret font-display text-2xl leading-snug font-medium sm:text-[1.75rem]">{partialPitch}</p>
+    ) : (
+      <div className="space-y-3" aria-busy="true" aria-label="Writing the short version">
+        <Skeleton className="h-7 w-full" />
+        <Skeleton className="h-7 w-11/12" />
+        <Skeleton className="h-7 w-2/3" />
+      </div>
+    );
+  }
+  const [lead, rest] = firstSentence(tldr.pitch);
   return (
-    <section aria-labelledby="tldr-heading" className="rounded-2xl border bg-card p-6 shadow-xs sm:p-8">
-      <p id="tldr-heading" className="mb-3 flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        <Coffee className="size-3.5" aria-hidden />
-        The 30-second version
-        {tldr ? <span className="ml-auto normal-case tracking-normal">{Math.max(1, Math.round(tldr.readingTimeSec / 60))} min full read</span> : null}
+    <section aria-label="The short version">
+      <p className="font-display text-2xl leading-snug font-medium sm:text-[1.75rem]">
+        <span className="marked marked-draw">{lead}</span>
+        <JargonText text={rest} terms={terms} />
       </p>
-      {pitch ? (
-        <p className={`font-serif text-xl leading-relaxed text-balance-safe sm:text-2xl ${tldr ? "" : "typing-caret"}`}>{pitch}</p>
-      ) : (
-        <div className="space-y-3" aria-busy="true" aria-label="Writing the summary">
-          <Skeleton className="h-6 w-full" />
-          <Skeleton className="h-6 w-11/12" />
-          <Skeleton className="h-6 w-3/4" />
-        </div>
-      )}
-      {tldr ? (
-        <div className="mt-6 flex flex-col gap-4 border-t pt-5 sm:flex-row sm:items-start sm:justify-between">
-          <p className="max-w-prose text-sm leading-relaxed text-muted-foreground">
-            <span className="font-medium text-foreground">Why it matters: </span>
-            {tldr.whyItMatters}
-          </p>
-          <ExploreChip query={tldr.subject} label="Explore this topic" className="shrink-0 self-start" />
-        </div>
-      ) : null}
+      <p className="mt-5 max-w-prose leading-relaxed text-muted-foreground">
+        <b className="font-semibold text-foreground">Why it matters.</b> {tldr.whyItMatters}
+      </p>
     </section>
   );
 }

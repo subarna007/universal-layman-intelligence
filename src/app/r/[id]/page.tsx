@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import { notFound } from "next/navigation";
 import { getRepositories } from "@/db/client";
 import { isServableCacheHit, type StoredReport } from "@/db/repository";
 import { ReportExperience } from "@/components/report/ReportExperience";
+import { SavedReport } from "@/components/report/SavedReport";
 import { REPORT_SCHEMA_VERSION } from "@/lib/schemas/report";
 import type { SourceMeta } from "@/lib/sse";
 
@@ -35,7 +35,7 @@ function toMeta(row: StoredReport): SourceMeta {
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const row = await load((await params).id);
-  if (!row) return { title: "Report not found" };
+  if (!row) return { title: "Report" };
   return {
     title: row.title,
     description: row.report?.tldr.pitch.slice(0, 200),
@@ -43,13 +43,21 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   };
 }
 
-export default async function ReportPage({ params }: { params: Promise<{ id: string }> }) {
-  const row = await load((await params).id);
-  if (!row) notFound();
+export default async function ReportPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ u?: string | string[] }>;
+}) {
+  const { id } = await params;
+  const { u } = await searchParams;
+  const row = await load(id);
 
   if (isServableCacheHit(row, REPORT_SCHEMA_VERSION)) {
     return <ReportExperience mode="stored" meta={toMeta(row)} report={row.report} url={row.normalizedUrl} />;
   }
-  // Pending, failed or outdated: (re)generate through the normal streaming path.
-  return <ReportExperience mode="stream" url={row.normalizedUrl} />;
+  // The server no longer has it: this browser may, and otherwise the link's
+  // `u` (or the unfinished row) says what to analyze again.
+  return <SavedReport id={id} sourceUrl={row?.normalizedUrl ?? (typeof u === "string" ? u : null)} />;
 }

@@ -34,7 +34,7 @@ export function UrlInput({ onSubmit, busy = false, autoFocus = false, size = "lg
       </label>
       <div
         className={cn(
-          "flex items-center gap-2 rounded-2xl border bg-card shadow-sm transition-[box-shadow,border-color] focus-within:border-ring focus-within:ring-4 focus-within:ring-ring/15",
+          "flex items-center gap-2 rounded-xl border-2 border-foreground bg-card transition-[box-shadow,border-color] focus-within:ring-4 focus-within:ring-marker",
           size === "lg" ? "p-2 pl-4" : "p-1.5 pl-3",
           touched && value && !valid && "border-destructive/60",
         )}
@@ -57,12 +57,12 @@ export function UrlInput({ onSubmit, busy = false, autoFocus = false, size = "lg
               onSubmit(text);
             }
           }}
-          placeholder="Paste any YouTube video, article, paper or docs link…"
+          placeholder="Video, article or PDF link"
           aria-invalid={touched && !!value && !valid}
           aria-describedby="url-help"
           className={cn("min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted-foreground", size === "lg" ? "h-11 text-base sm:text-lg" : "h-9 text-sm")}
         />
-        <Button type="submit" size={size === "lg" ? "lg" : "sm"} disabled={busy || !value} className="rounded-xl">
+        <Button type="submit" size={size === "lg" ? "lg" : "sm"} disabled={busy || !value} className="rounded-lg">
           {busy ? <Loader2 className="animate-spin" /> : <ArrowRight />}
           <span className="hidden sm:inline">Explain it</span>
         </Button>

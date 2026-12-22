@@ -4,69 +4,61 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /*
- * Editorial palette: warm paper in light mode, ink-blue night in dark mode.
- * Era accents: past = sepia, present = signal blue, future = violet.
+ * A highlighter pen on white paper: ink, one yellow marker, nothing else.
+ * `marker` is only ever a background behind ink-coloured text.
  */
 :root {
-  --radius: 0.75rem;
-  --background: oklch(0.985 0.004 85);
-  --foreground: oklch(0.2 0.01 260);
-  --card: oklch(1 0 0);
+  --radius: 0.625rem;
+  --background: #ffffff;
+  --foreground: #16181d;
+  --card: #ffffff;
   --card-foreground: var(--foreground);
-  --popover: oklch(1 0 0);
+  --popover: #ffffff;
   --popover-foreground: var(--foreground);
-  --primary: oklch(0.27 0.03 260);
-  --primary-foreground: oklch(0.985 0.004 85);
-  --secondary: oklch(0.955 0.006 85);
-  --secondary-foreground: oklch(0.27 0.02 260);
-  --muted: oklch(0.955 0.006 85);
-  --muted-foreground: oklch(0.5 0.012 260);
-  --accent: oklch(0.94 0.02 250);
-  --accent-foreground: oklch(0.3 0.08 255);
-  --destructive: oklch(0.58 0.2 27);
-  --border: oklch(0.91 0.007 85);
-  --input: oklch(0.9 0.007 85);
-  --ring: oklch(0.55 0.15 255);
-  --highlight: oklch(0.55 0.17 255);
-  --past: oklch(0.55 0.08 60);
-  --past-soft: oklch(0.95 0.03 75);
-  --present: oklch(0.55 0.16 250);
-  --present-soft: oklch(0.95 0.03 250);
-  --future: oklch(0.55 0.17 300);
-  --future-soft: oklch(0.95 0.035 300);
+  --primary: #16181d;
+  --primary-foreground: #ffffff;
+  --secondary: #f1f2f4;
+  --secondary-foreground: #16181d;
+  --muted: #f4f5f6;
+  --muted-foreground: #5b616c;
+  --accent: #f1f2f4;
+  --accent-foreground: #16181d;
+  --destructive: #c2321f;
+  --border: #e2e4e8;
+  --input: #c9cdd4;
+  --ring: #16181d;
+  --highlight: #16181d;
+  --marker: #ffe45c;
+  --marker-ink: #16181d;
 }
 
 .dark {
-  --background: oklch(0.17 0.012 260);
-  --foreground: oklch(0.93 0.006 85);
-  --card: oklch(0.205 0.013 260);
+  --background: #131417;
+  --foreground: #eceef1;
+  --card: #1a1c20;
   --card-foreground: var(--foreground);
-  --popover: oklch(0.205 0.013 260);
+  --popover: #22252a;
   --popover-foreground: var(--foreground);
-  --primary: oklch(0.93 0.006 85);
-  --primary-foreground: oklch(0.2 0.012 260);
-  --secondary: oklch(0.25 0.013 260);
-  --secondary-foreground: oklch(0.9 0.006 85);
-  --muted: oklch(0.24 0.013 260);
-  --muted-foreground: oklch(0.68 0.012 260);
-  --accent: oklch(0.28 0.04 255);
-  --accent-foreground: oklch(0.88 0.06 250);
-  --destructive: oklch(0.65 0.19 25);
-  --border: oklch(0.28 0.012 260);
-  --input: oklch(0.3 0.012 260);
-  --ring: oklch(0.65 0.14 250);
-  --highlight: oklch(0.72 0.14 250);
-  --past: oklch(0.75 0.09 70);
-  --past-soft: oklch(0.26 0.03 70);
-  --present: oklch(0.74 0.13 250);
-  --present-soft: oklch(0.26 0.04 250);
-  --future: oklch(0.75 0.14 300);
-  --future-soft: oklch(0.27 0.045 300);
+  --primary: #eceef1;
+  --primary-foreground: #131417;
+  --secondary: #24272c;
+  --secondary-foreground: #eceef1;
+  --muted: #1f2226;
+  --muted-foreground: #a0a6b1;
+  --accent: #282b31;
+  --accent-foreground: #eceef1;
+  --destructive: #ff8a75;
+  --border: #2d3036;
+  --input: #454a53;
+  --ring: #ffe45c;
+  --highlight: #ffe45c;
+  --marker: #ffe45c;
+  --marker-ink: #16181d;
 }
 
 @theme inline {
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-serif: var(--font-geist-serif), ui-serif, Georgia, serif;
+  --font-display: var(--font-bricolage), var(--font-geist-sans), system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -91,12 +83,8 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-highlight: var(--highlight);
-  --color-past: var(--past);
-  --color-past-soft: var(--past-soft);
-  --color-present: var(--present);
-  --color-present-soft: var(--present-soft);
-  --color-future: var(--future);
-  --color-future-soft: var(--future-soft);
+  --color-marker: var(--marker);
+  --color-marker-ink: var(--marker-ink);
 }
 
 @layer base {
@@ -109,10 +97,10 @@
   }
   body {
     @apply bg-background text-foreground font-sans antialiased;
-    font-feature-settings: "ss01", "cv11";
   }
   ::selection {
-    background: color-mix(in oklch, var(--highlight) 25%, transparent);
+    background: var(--marker);
+    color: var(--marker-ink);
   }
 }
 
@@ -124,6 +112,26 @@
   font-size: 1.0625rem;
   line-height: 1.75;
   text-wrap: pretty;
+}
+
+/* A marker stroke drawn behind text. */
+@utility marked {
+  color: var(--marker-ink);
+  background: linear-gradient(var(--marker), var(--marker)) 0 50% / 100% 88% no-repeat;
+  padding: 0.02em 0.16em;
+  margin-inline: -0.08em;
+  border-radius: 0.14em 0.3em 0.18em 0.34em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.marked-draw {
+  animation: draw 0.7s cubic-bezier(0.3, 0.7, 0.2, 1) both;
+}
+@keyframes draw {
+  from {
+    background-size: 0% 88%;
+    color: var(--foreground);
+  }
 }
 
 @keyframes caret-blink {
@@ -139,7 +147,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .typing-caret::after {
+  .typing-caret::after,
+  .marked-draw,
+  .animate-pulse {
     animation: none;
   }
 }

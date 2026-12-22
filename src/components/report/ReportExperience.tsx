@@ -2,11 +2,11 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useReportStream } from "@/hooks/use-report-stream";
-import type { LaymanReport } from "@/lib/schemas/report";
+import { saveToLibrary } from "@/lib/library";
+import { REPORT_SCHEMA_VERSION, type LaymanReport } from "@/lib/schemas/report";
 import type { SourceMeta } from "@/lib/sse";
 import { ReportView } from "./ReportView";
 
-export const HISTORY_CHANGED_EVENT = "uli:history-changed";
 /** Fired by "New" / the logo: the home screen resets even if the URL was rewritten in place. */
 export const NEW_REPORT_EVENT = "uli:new-report";
 
@@ -34,7 +34,6 @@ export function ReportExperience(props: Props) {
       const target = `/r/${meta.reportId}`;
       if (window.location.pathname !== target) window.history.replaceState(window.history.state, "", target);
     },
-    onDone: () => window.dispatchEvent(new Event(HISTORY_CHANGED_EVENT)),
   });
   const started = useRef<string | null>(null);
 
@@ -51,13 +50,25 @@ export function ReportExperience(props: Props) {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ reportId: props.meta.reportId }),
-      })
-        .then(() => window.dispatchEvent(new Event(HISTORY_CHANGED_EVENT)))
-        .catch(() => undefined);
+      }).catch(() => undefined);
     }
   }, [props, start, hydrate]);
 
   const url = state.meta?.normalizedUrl ?? props.url;
+
+  // Keep a copy in this browser: it outlives the server's cache.
+  useEffect(() => {
+    const { tldr, breakdown, jargon, graph, audio } = state.sections;
+    if (state.phase !== "done" || !state.meta || !tldr || !breakdown || !jargon) return;
+    saveToLibrary(state.meta, {
+      schemaVersion: REPORT_SCHEMA_VERSION,
+      tldr,
+      breakdown,
+      jargon,
+      graph: graph ?? null,
+      audio: audio ?? null,
+    });
+  }, [state.phase, state.meta, state.sections]);
 
   // Gemini overloads are usually brief: retry automatically, with growing waits.
   const autoRetries = useRef(0);

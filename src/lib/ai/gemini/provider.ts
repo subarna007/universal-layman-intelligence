@@ -4,7 +4,6 @@ import { Allow, parse as parsePartialJson } from "partial-json";
 import { getEnv } from "@/lib/env";
 import { AppError } from "@/lib/errors";
 import { toGeminiJsonSchema } from "@/lib/ai/json-schema";
-import { abortableSleep } from "@/lib/retry";
 import {
   answerPrompt,
   StageAOutputSchema,
@@ -107,6 +106,14 @@ export class GeminiProvider implements AIProvider {
   }
 
   async understand(input: UnderstandInput, cb: UnderstandCallbacks, signal: AbortSignal): Promise<UnderstandResult> {
+    try {
+      return await this.understandSource(input, cb, signal);
+    } catch (e) {
+      throw toGeminiAppError(e, this.env.GEMINI_TEXT_MODEL);
+    }
+  }
+
+  private async understandSource(input: UnderstandInput, cb: UnderstandCallbacks, signal: AbortSignal): Promise<UnderstandResult> {
     if (input.kind === "document") {
       const { doc } = input;
       const parts: Part[] =
@@ -120,6 +127,7 @@ export class GeminiProvider implements AIProvider {
         ingestMode: "text",
         // A PDF is a file upload: give it the longer first-output allowance.
         firstOutputCapMs: doc.kind === "pdf" ? this.env.VIDEO_ATTEMPT_TIMEOUT_MS : this.env.TEXT_ATTEMPT_TIMEOUT_MS,
+        hedgeAfterMs: doc.kind === "pdf" ? this.env.VIDEO_HEDGE_MS : this.env.TEXT_HEDGE_MS,
         cb,
         signal,
       });
@@ -136,6 +144,7 @@ export class GeminiProvider implements AIProvider {
         parts: [{ text: wrapTranscriptSource(meta.title, meta.author, transcript) }, userText],
         ingestMode: "transcript",
         firstOutputCapMs: this.env.TEXT_ATTEMPT_TIMEOUT_MS,
+        hedgeAfterMs: this.env.TEXT_HEDGE_MS,
         cb,
         signal,
       });
@@ -155,6 +164,7 @@ export class GeminiProvider implements AIProvider {
           parts: [buildYouTubePart(watchUrl, mode), userText],
           ingestMode: mode,
           firstOutputCapMs: this.env.VIDEO_ATTEMPT_TIMEOUT_MS,
+          hedgeAfterMs: this.env.VIDEO_HEDGE_MS,
           isVideo: true,
           cb,
           signal,
@@ -182,21 +192,21 @@ export class GeminiProvider implements AIProvider {
       parts: [{ text: fallbackText }, userText],
       ingestMode: "fallback",
       firstOutputCapMs: this.env.TEXT_ATTEMPT_TIMEOUT_MS,
+        hedgeAfterMs: this.env.TEXT_HEDGE_MS,
       cb,
       signal,
     });
   }
 
   /**
-   * Stream Stage A, walking the model chain on overload.
+   * Stream Stage A with overlapping attempts instead of a queue.
    *
-   * - Each attempt has a first-output cap (25 s text / 45 s video by default):
-   *   a model that has not started writing by then is abandoned and the next
-   *   model is tried. Once output flows, the attempt may run to
-   *   GEMINI_CALL_TIMEOUT_MS.
-   * - 429/5xx get one quick retry on the same model, then the next model.
-   * - Every retry and switch is reported through cb.onStatus.
-   * - Nothing is retried once the TL;DR has started streaming to the user.
+   * - The first model starts at once. If it is busy, the next starts
+   *   immediately; if it is merely quiet for `hedgeAfterMs`, the next starts
+   *   alongside it. Whichever writes first wins and the rest are cancelled.
+   * - If the winner breaks off, the remaining models are still tried and the
+   *   summary on screen is rewritten.
+   * - After the whole chain has been busy once, it gets one more pass.
    */
   private async streamStageA(opts: {
     model: string;
@@ -204,6 +214,7 @@ export class GeminiProvider implements AIProvider {
     parts: Part[];
     ingestMode: UnderstandResult["ingestMode"];
     firstOutputCapMs: number;
+    hedgeAfterMs: number;
     isVideo?: boolean;
     cb: UnderstandCallbacks;
     signal: AbortSignal;
@@ -211,26 +222,28 @@ export class GeminiProvider implements AIProvider {
     const { cb, signal } = opts;
     const ai = getGemini();
     const contents: Content[] = [{ role: "user", parts: opts.parts }];
-    let subjectSent = false;
-    let lastPitchLen = 0;
+    const chain = modelChain(opts.model, this.env.GEMINI_FALLBACK_MODELS);
+    const queue = [...chain, ...chain];
+    const live = new Map<number, AbortController>();
+    /** Attempt currently allowed to write to the page. */
+    let writer: number | null = null;
 
-    const run = async (modelName: string, tuned: boolean, withSchema: boolean) => {
+    const run = async (id: number, model: string, control: AbortController, tuned: boolean, withSchema: boolean) => {
       let text = "";
       let last: GenerateContentResponse | undefined;
-      const attempt = new AbortController();
-      const firstOutputTimer = setTimeout(() => attempt.abort(new AttemptTimeoutError(modelName)), opts.firstOutputCapMs);
-      const callSignal = AbortSignal.any([signal, attempt.signal, AbortSignal.timeout(this.env.GEMINI_CALL_TIMEOUT_MS)]);
+      let subjectSent = false;
+      let pitchLen = 0;
+      const quiet = setTimeout(() => control.abort(new AttemptTimeoutError(model)), opts.firstOutputCapMs);
       try {
         const stream = await ai.models.generateContentStream({
-          model: modelName,
+          model,
           contents,
           config: {
             systemInstruction: withSchema ? opts.system : `${opts.system}\n\n${SCHEMA_IN_PROMPT}`,
             responseMimeType: "application/json",
             ...(withSchema ? { responseJsonSchema: STAGE_A_JSON_SCHEMA } : {}),
             temperature: 0.4,
-            abortSignal: callSignal,
-            // Speed: fewer tokens per video frame and lighter thinking.
+            abortSignal: AbortSignal.any([signal, control.signal, AbortSignal.timeout(this.env.GEMINI_CALL_TIMEOUT_MS)]),
             ...(tuned && opts.isVideo ? { mediaResolution: MEDIA_RESOLUTION[this.env.VIDEO_MEDIA_RESOLUTION] } : {}),
             ...(tuned ? { thinkingConfig: { thinkingLevel: THINKING_LEVEL[this.env.GEMINI_THINKING_LEVEL] } } : {}),
           },
@@ -239,80 +252,109 @@ export class GeminiProvider implements AIProvider {
           last = chunk;
           const piece = responseText(chunk);
           if (!piece) continue;
-          clearTimeout(firstOutputTimer); // it's writing: let it finish
+          clearTimeout(quiet);
+          if (writer === null) {
+            writer = id;
+            for (const [other, c] of live) if (other !== id) c.abort(new AttemptCancelledError());
+          }
+          if (writer !== id) throw new AttemptCancelledError();
           text += piece;
           const partial = readPartialStageA(text);
           if (partial.subject && !subjectSent) {
             subjectSent = true;
             cb.onSubject?.(partial.subject);
           }
-          if (partial.pitch && partial.pitch.length - lastPitchLen >= 24) {
-            lastPitchLen = partial.pitch.length;
+          if (partial.pitch && partial.pitch.length - pitchLen >= 24) {
+            pitchLen = partial.pitch.length;
             cb.onPitch?.(partial.pitch);
           }
         }
-        return { text, last };
+        const output = parseStageA(text);
+        if (!subjectSent) cb.onSubject?.(output.subject);
+        cb.onPitch?.(output.pitch);
+        return { output, ingestMode: opts.ingestMode, modelId: model, usage: usageOf(last) };
       } catch (e) {
-        if (attempt.signal.aborted && !signal.aborted) throw new AttemptTimeoutError(modelName);
+        if (control.signal.aborted && !signal.aborted) throw control.signal.reason;
         throw e;
       } finally {
-        clearTimeout(firstOutputTimer);
+        clearTimeout(quiet);
       }
     };
 
-    // If a model rejects the speed settings or the output schema, retry once without them.
-    const runAdaptive = async (m: string) => {
+    // If a model rejects the speed settings or the output schema, go again without them.
+    const runAdaptive = async (id: number, model: string, control: AbortController) => {
       try {
-        return await run(m, true, true);
+        return await run(id, model, control, true, true);
       } catch (e) {
-        if (apiStatus(e) !== 400 || subjectSent) throw e;
+        if (apiStatus(e) !== 400) throw e;
         const reason = describeGeminiError(e);
-        if (/schema|too many states|constraint/i.test(reason)) {
-          console.warn(`[gemini] ${m} rejected the response schema; retrying with it in the prompt: ${reason}`);
-          return run(m, true, false);
-        }
-        if (/thinking|media_resolution|resolution/i.test(reason)) {
-          console.warn(`[gemini] ${m} rejected speed settings; retrying with defaults: ${reason}`);
-          return run(m, false, true);
-        }
-        throw e;
+        const schema = /schema|too many states|constraint/i.test(reason);
+        if (!schema && !/thinking|resolution/i.test(reason)) throw e;
+        console.warn(`[gemini] ${model} rejected ${schema ? "the schema" : "speed settings"}: ${reason}`);
+        return run(id, model, control, schema, !schema);
       }
     };
 
-    const chain = modelChain(opts.model, this.env.GEMINI_FALLBACK_MODELS);
-    let lastError: unknown;
-    for (const [i, model] of chain.entries()) {
-      for (let attemptNo = 1; attemptNo <= 2; attemptNo++) {
-        try {
-          const { text, last } = await runAdaptive(model);
-          const output = parseStageA(text);
-          if (!subjectSent) cb.onSubject?.(output.subject);
-          cb.onPitch?.(output.pitch);
-          return { output, ingestMode: opts.ingestMode, modelId: model, usage: usageOf(last) };
-        } catch (e) {
-          lastError = e;
-          if (signal.aborted || subjectSent) throw e;
-          const reason = describeGeminiError(e);
-          const timedOut = e instanceof AttemptTimeoutError;
-          if (!timedOut && !isOverloadError(e)) throw e;
-          console.warn(`[gemini] ${model} attempt ${attemptNo} failed: ${reason}`);
-          const next = chain[i + 1];
-          // One quick retry on the same model for a busy signal; a hang moves on at once.
-          if (!timedOut && attemptNo === 1) {
-            cb.onStatus?.(`${modelLabel(model)} is busy — retrying…`);
-            await abortableSleep(1_500, signal);
-            continue;
-          }
-          if (next) {
-            cb.onStatus?.(
-              `${modelLabel(model)} ${timedOut ? "is slow to respond" : "is busy"} — switching to ${modelLabel(next)}…`,
-            );
-          }
-          break;
-        }
-      }
-    }
-    throw lastError;
+    return new Promise<UnderstandResult>((resolve, reject) => {
+      let settled = false;
+      let nextId = 0;
+      let hedge: ReturnType<typeof setTimeout> | undefined;
+      let pause: ReturnType<typeof setTimeout> | undefined;
+      let lastError: unknown;
+
+      const finish = (act: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(hedge);
+        clearTimeout(pause);
+        signal.removeEventListener("abort", onAbort);
+        for (const c of live.values()) c.abort(new AttemptCancelledError());
+        act();
+      };
+      const onAbort = () => finish(() => reject(signal.reason));
+
+      const launch = () => {
+        const model = queue[nextId];
+        if (settled || model === undefined) return;
+        const id = nextId++;
+        const control = new AbortController();
+        live.set(id, control);
+        clearTimeout(hedge);
+        hedge = setTimeout(() => {
+          const next = queue[nextId];
+          if (writer !== null || !next || nextId >= chain.length) return;
+          cb.onStatus?.(`${modelLabel(model)} is taking a while, so ${modelLabel(next)} is starting too…`);
+          launch();
+        }, opts.hedgeAfterMs);
+
+        runAdaptive(id, model, control).then(
+          (result) => finish(() => resolve(result)),
+          (e: unknown) => {
+            live.delete(id);
+            if (writer === id) writer = null;
+            if (settled || e instanceof AttemptCancelledError) return;
+            lastError = e;
+            const broken = e instanceof AppError && e.code === "AI_INVALID_OUTPUT";
+            if (!broken && !isOverloadError(e)) return finish(() => reject(e));
+            console.warn(`[gemini] ${model} attempt failed: ${describeGeminiError(e)}`);
+            if (live.size > 0) return; // another attempt is already running
+            const next = queue[nextId];
+            if (!next) return finish(() => reject(lastError));
+            cb.onStatus?.(`${modelLabel(model)} is busy. Switching to ${modelLabel(next)}…`);
+            if (nextId < chain.length) launch();
+            else pause = setTimeout(launch, 2_000);
+          },
+        );
+      };
+
+      if (signal.aborted) return onAbort();
+      signal.addEventListener("abort", onAbort, { once: true });
+      launch();
+    }).catch((e: unknown) => {
+      // Keep raw 4xx errors: the video path inspects them to choose a fallback.
+      if (isOverloadError(e) || signal.aborted) throw toGeminiAppError(e, opts.model);
+      throw e;
+    });
   }
 
   /** Retry a non-streaming call on 429/5xx, then try the fallback model once. */
@@ -404,6 +446,14 @@ export class AttemptTimeoutError extends Error {
   constructor(readonly model: string) {
     super(`${model} did not start responding in time`);
     this.name = "AttemptTimeoutError";
+  }
+}
+
+/** An attempt stopped because another one won. Never shown to the user. */
+class AttemptCancelledError extends Error {
+  constructor() {
+    super("another attempt won");
+    this.name = "AttemptCancelledError";
   }
 }
 

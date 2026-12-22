@@ -5,8 +5,8 @@ export function SourceCards({ sources, label = "Sources" }: { sources: (SourceRe
   if (sources.length === 0) return null;
   return (
     <div>
-      <p className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">{label}</p>
-      <ul className="grid gap-2 sm:grid-cols-2">
+      <p className="mb-2 text-sm text-muted-foreground">{label}</p>
+      <ul className="grid gap-2">
         {sources.map((s) => (
           <li key={s.url}>
             <a

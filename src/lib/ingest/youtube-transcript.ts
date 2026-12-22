@@ -178,8 +178,14 @@ async function fromYouTube(videoId: string, signal: AbortSignal, f: typeof fetch
     },
     body: JSON.stringify({ context: { client: INNERTUBE_CLIENT }, videoId }),
   });
-  if (!playerRes.ok) return null;
-  const player = PlayerResponse.safeParse(await playerRes.json().catch(() => null));
+  if (!playerRes.ok) {
+    console.warn(`[captions] YouTube answered ${playerRes.status} for ${videoId}`);
+    return null;
+  }
+  const raw: unknown = await playerRes.json().catch(() => null);
+  const player = PlayerResponse.safeParse(raw);
+  const why = (raw as { playabilityStatus?: { status?: string; reason?: string } } | null)?.playabilityStatus;
+  if (why?.status && why.status !== "OK") console.warn(`[captions] YouTube refused ${videoId}: ${why.status} ${why.reason ?? ""}`);
   const tracks = player.success ? (player.data.captions?.playerCaptionsTracklistRenderer?.captionTracks ?? []) : [];
   const track = pickTrack(tracks);
   if (!track) return null;

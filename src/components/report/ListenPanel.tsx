@@ -1,9 +1,8 @@
 "use client";
 
-import { Headphones, Pause, Play, RotateCcw, SkipBack, SkipForward } from "lucide-react";
+import { Pause, Play, RotateCcw, SkipBack, SkipForward } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import type { Audio } from "@/lib/schemas/report";
 import { cn } from "@/lib/utils";
 
@@ -37,7 +36,6 @@ export function ListenPanel({ audio, pending }: { audio: Audio | undefined; pend
   const [index, setIndex] = useState(0);
   // A token per playback run, so callbacks from a cancelled utterance are ignored.
   const runRef = useRef(0);
-  const sentenceRefs = useRef<(HTMLSpanElement | null)[]>([]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) {
@@ -112,79 +110,58 @@ export function ListenPanel({ audio, pending }: { audio: Audio | undefined; pend
     if (status === "playing") speakFrom(index, { voiceName: name });
   };
 
-  useEffect(() => {
-    if (status === "playing") sentenceRefs.current[index]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [index, status]);
-
   const minutes = audio ? Math.max(1, Math.round(audio.durationSec / rate / 60)) : null;
   const progress = sentences.length ? ((status === "ended" ? sentences.length : index) / sentences.length) * 100 : 0;
 
+  if (!audio && !pending) return null;
+  const active = status === "playing" || status === "paused";
+
   return (
-    <section aria-label="Listen to this report" className="rounded-2xl border bg-card p-5 shadow-xs sm:p-6">
-      <div className="mb-4 flex flex-wrap items-center gap-3">
-        <span className="flex size-9 items-center justify-center rounded-full bg-accent text-accent-foreground">
-          <Headphones className="size-4" aria-hidden />
-        </span>
-        <div className="mr-auto">
-          <p className="font-medium leading-tight">Listen instead</p>
-          <p className="text-sm text-muted-foreground">
-            {audio ? `A ${minutes}-minute spoken explainer` : pending ? "Writing the spoken explainer…" : "Not available for this report"}
+    <section aria-label="Listen to this report" className="rounded-xl bg-muted p-4 sm:p-5">
+      <div className="flex items-center gap-4">
+        <Button
+          size="icon"
+          className="size-12 rounded-full [&_svg]:size-5!"
+          disabled={!audio || !supported}
+          aria-label={status === "playing" ? "Pause" : status === "paused" ? "Resume" : "Play the spoken version"}
+          onClick={() => (status === "playing" ? pause() : speakFrom(status === "paused" ? index : 0))}
+        >
+          {status === "playing" ? <Pause className="fill-current" /> : status === "ended" ? <RotateCcw /> : <Play className="fill-current" />}
+        </Button>
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">
+            {audio ? `Listen: ${minutes} min` : "Writing the spoken version…"}
           </p>
+          <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-border" aria-hidden>
+            <div className="h-full bg-foreground transition-[width] duration-300" style={{ width: `${progress}%` }} />
+          </div>
         </div>
         {audio && supported ? (
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Previous sentence"
-              onClick={() => speakFrom(Math.max(0, index - 1))}
-              disabled={status === "idle" || status === "ended"}
-            >
+          <div className="flex items-center">
+            <Button variant="ghost" size="icon-sm" aria-label="Previous sentence" disabled={!active} onClick={() => speakFrom(Math.max(0, index - 1))}>
               <SkipBack />
             </Button>
-            {status === "playing" ? (
-              <Button size="icon" aria-label="Pause" onClick={pause} className="rounded-full">
-                <Pause />
-              </Button>
-            ) : (
-              <Button
-                size="icon"
-                aria-label={status === "paused" ? "Resume" : "Play"}
-                onClick={() => speakFrom(status === "paused" ? index : 0)}
-                className="rounded-full"
-              >
-                {status === "ended" ? <RotateCcw /> : <Play className="fill-current" />}
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label="Next sentence"
-              onClick={() => speakFrom(Math.min(sentences.length - 1, index + 1))}
-              disabled={status === "idle" || status === "ended"}
-            >
+            <Button variant="ghost" size="icon-sm" aria-label="Next sentence" disabled={!active} onClick={() => speakFrom(Math.min(sentences.length - 1, index + 1))}>
               <SkipForward />
             </Button>
           </div>
         ) : null}
       </div>
 
-      {!audio ? (
-        pending ? (
-          <div className="space-y-2" aria-busy="true">
-            <Skeleton className="h-2 w-full rounded-full" />
-            <Skeleton className="h-4 w-5/6" />
-          </div>
-        ) : null
-      ) : (
-        <>
-          <div className="mb-4 h-1.5 w-full overflow-hidden rounded-full bg-muted" aria-hidden>
-            <div className="h-full rounded-full bg-highlight transition-[width] duration-300" style={{ width: `${progress}%` }} />
-          </div>
+      {audio && active ? (
+        <p className="mt-4 text-lg leading-snug" aria-live="off">
+          {sentences[index]}
+        </p>
+      ) : null}
 
+      {audio ? (
+        <details className="group mt-3 text-sm">
+          <summary className="cursor-pointer text-muted-foreground select-none hover:text-foreground">
+            {supported ? "Speed, voice and transcript" : "This browser can't read aloud. Open the transcript"}
+          </summary>
           {supported ? (
-            <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
-              <div className="flex rounded-lg border p-0.5" role="group" aria-label="Speed">
+            <div className="mt-3 flex flex-wrap items-center gap-3">
+              <div className="flex rounded-lg border bg-background p-0.5" role="group" aria-label="Speed">
                 {RATES.map((r) => (
                   <button
                     key={r}
@@ -192,7 +169,7 @@ export function ListenPanel({ audio, pending }: { audio: Audio | undefined; pend
                     onClick={() => changeRate(r)}
                     aria-pressed={rate === r}
                     className={cn(
-                      "rounded-md px-2 py-1 text-xs tabular-nums transition-colors",
+                      "rounded-md px-2.5 py-1.5 text-xs tabular-nums",
                       rate === r ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent",
                     )}
                   >
@@ -201,48 +178,34 @@ export function ListenPanel({ audio, pending }: { audio: Audio | undefined; pend
                 ))}
               </div>
               {voices.length > 1 ? (
-                <label className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                  Voice
-                  <select
-                    value={voiceName}
-                    onChange={(e) => changeVoice(e.target.value)}
-                    className="max-w-[14rem] truncate rounded-md border bg-background px-2 py-1 text-xs text-foreground"
-                  >
-                    {voices.map((v) => (
-                      <option key={v.name} value={v.name}>
-                        {v.name.replace(/^Microsoft |^Google /, "")} ({v.lang})
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                <select
+                  aria-label="Voice"
+                  value={voiceName}
+                  onChange={(e) => changeVoice(e.target.value)}
+                  className="max-w-[15rem] truncate rounded-lg border bg-background px-2 py-1.5 text-xs"
+                >
+                  {voices.map((v) => (
+                    <option key={v.name} value={v.name}>
+                      {v.name.replace(/^Microsoft |^Google /, "")} ({v.lang})
+                    </option>
+                  ))}
+                </select>
               ) : null}
             </div>
-          ) : (
-            <p className="mb-3 text-sm text-muted-foreground">
-              This browser can&apos;t read aloud. Here&apos;s the script to read instead.
-            </p>
-          )}
-
-          <p className="max-h-56 overflow-y-auto pr-1 text-[0.95rem] leading-relaxed text-muted-foreground">
+          ) : null}
+          <p className="mt-3 max-h-64 overflow-y-auto text-[0.95rem] leading-relaxed text-muted-foreground">
             {sentences.map((s, i) => (
               <span
                 key={i}
-                ref={(el) => {
-                  sentenceRefs.current[i] = el;
-                }}
                 onClick={supported ? () => speakFrom(i) : undefined}
-                className={cn(
-                  "rounded transition-colors",
-                  supported && "cursor-pointer hover:text-foreground",
-                  (status === "playing" || status === "paused") && i === index && "bg-accent text-accent-foreground",
-                )}
+                className={cn(supported && "cursor-pointer hover:text-foreground", active && i === index && "marked")}
               >
                 {s}{" "}
               </span>
             ))}
           </p>
-        </>
-      )}
+        </details>
+      ) : null}
     </section>
   );
 }

@@ -55,10 +55,11 @@ describe("normalizeUrl — YouTube", () => {
 });
 
 describe("normalizeUrl — web", () => {
-  it("strips tracking params, fragments, www, default port and trailing slash; sorts params", () => {
+  it("strips tracking params, fragments, default port and trailing slash; sorts params", () => {
     const n = normalizeUrl("https://www.Example.com:443/Blog/Post/?utm_source=x&b=2&UTM_medium=y&a=1&fbclid=zz&gclid=1#section");
     expect(n.kind).toBe("web");
-    expect(n.normalizedUrl).toBe("https://example.com/Blog/Post?a=1&b=2");
+    expect(n.normalizedUrl).toBe("https://www.example.com/Blog/Post?a=1&b=2");
+    expect(n.hash).toBe(normalizeUrl("https://example.com/Blog/Post?a=1&b=2").hash);
   });
 
   it("adds https when the scheme is missing", () => {

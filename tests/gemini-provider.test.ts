@@ -3,7 +3,7 @@ import type * as GeminiClient from "@/lib/ai/gemini/client";
 import { resetEnvCache } from "@/lib/env";
 import { stageAFixture } from "./fixtures";
 
-type Behaviour = "ok" | "busy" | "hang";
+type Behaviour = "ok" | "busy" | "busy-in-stream" | "breaks-off" | "slow" | "hang";
 const behaviours = new Map<string, Behaviour[]>();
 const calls: { model: string; hasTranscript: boolean; hasVideo: boolean }[] = [];
 
@@ -27,6 +27,18 @@ vi.mock("@/lib/ai/gemini/client", async (importOriginal) => {
           const queue = behaviours.get(params.model) ?? ["ok"];
           const b = queue.length > 1 ? queue.shift()! : queue[0]!;
           if (b === "busy") throw Object.assign(new Error("UNAVAILABLE"), { status: 503 });
+          if (b === "busy-in-stream" || b === "breaks-off") {
+            return (async function* () {
+              if (b === "breaks-off") yield { candidates: [{ content: { parts: [{ text: '{"subject":"Half a thought","pitch":"It star' }] } }] };
+              throw new Error('got status: UNAVAILABLE. {"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}');
+            })();
+          }
+          if (b === "slow") {
+            return (async function* () {
+              await new Promise((r) => setTimeout(r, 45));
+              yield { candidates: [{ content: { parts: [{ text: JSON.stringify(stageAFixture) }] } }] };
+            })();
+          }
           if (b === "hang") {
             return (async function* () {
               await new Promise((_, reject) =>
@@ -64,6 +76,8 @@ beforeEach(() => {
     GEMINI_TEXT_MODEL: "lite",
     GEMINI_VIDEO_MODEL: "lite",
     GEMINI_FALLBACK_MODELS: "hydrogen,flash",
+    TEXT_HEDGE_MS: "20",
+    VIDEO_HEDGE_MS: "20",
     TEXT_ATTEMPT_TIMEOUT_MS: "60",
     VIDEO_ATTEMPT_TIMEOUT_MS: "60",
     VIDEO_PROCESSING: "static",
@@ -95,28 +109,43 @@ describe("Gemini provider: transcript-first and model switching", () => {
     expect(calls[0]).toMatchObject({ hasVideo: true, hasTranscript: false });
   });
 
-  it("retries a busy model once, then switches and says so", async () => {
-    behaviours.set("lite", ["busy", "busy"]);
+  it("switches at once when a model is busy, and says so", async () => {
+    behaviours.set("lite", ["busy"]);
     const { result, statuses } = await run("[00:00] hello");
     expect(result.modelId).toBe("hydrogen");
-    expect(calls.map((c) => c.model)).toEqual(["lite", "lite", "hydrogen"]);
-    expect(statuses).toEqual(["Lite is busy — retrying…", "Lite is busy — switching to Hydrogen…"]);
+    expect(calls.map((c) => c.model)).toEqual(["lite", "hydrogen"]);
+    expect(statuses).toEqual(["Lite is busy. Switching to Hydrogen…"]);
   });
 
-  it("abandons a model that hangs past its first-output cap and moves on at once", async () => {
+  it("recognises an overload reported inside the stream (the live BBC failure)", async () => {
+    behaviours.set("lite", ["busy-in-stream"]);
+    expect((await run("[00:00] hello")).result.modelId).toBe("hydrogen");
+  });
+
+  it("recovers when the model breaks off halfway through", async () => {
+    behaviours.set("lite", ["breaks-off"]);
+    const { result } = await run("[00:00] hello");
+    expect(result.modelId).toBe("hydrogen");
+    expect(result.output.subject).toBe(stageAFixture.subject);
+  });
+
+  it("starts a second model alongside a quiet one; first to write wins", async () => {
+    behaviours.set("lite", ["slow"]);
+    const { result, statuses } = await run("[00:00] hello");
+    expect(calls.map((c) => c.model)).toEqual(["lite", "hydrogen"]);
+    expect(result.modelId).toBe("hydrogen");
+    expect(statuses[0]).toContain("taking a while");
+  });
+
+  it("survives models that hang", async () => {
     behaviours.set("lite", ["hang"]);
     behaviours.set("hydrogen", ["hang"]);
-    const started = Date.now();
-    const { result, statuses } = await run("[00:00] hello");
-    expect(result.modelId).toBe("flash");
-    expect(calls.map((c) => c.model)).toEqual(["lite", "hydrogen", "flash"]);
-    expect(statuses.every((s) => s.includes("slow to respond"))).toBe(true);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect((await run("[00:00] hello")).result.modelId).toBe("flash");
   });
 
-  it("fails with a retryable error when every model is busy", async () => {
+  it("gives a clear retryable error when every model stays busy", async () => {
     for (const m of ["lite", "hydrogen", "flash"]) behaviours.set(m, ["busy"]);
-    await expect(run("[00:00] hello")).rejects.toMatchObject({ status: 503 });
+    await expect(run("[00:00] hello")).rejects.toMatchObject({ code: "AI_FAILED", retryable: true });
   }, 15000);
 });
 

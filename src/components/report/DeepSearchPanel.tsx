@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUpRight, Loader2, Search, Sparkles } from "lucide-react";
+import { ArrowUpRight, Loader2, Search } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -65,11 +65,8 @@ export function DeepSearchPanel() {
   };
 
   return (
-    <section id="deep-search" aria-label="Deep-dive search" className="scroll-mt-20 rounded-2xl border bg-card p-4 shadow-xs sm:p-5">
-      <p className="mb-3 flex items-center gap-1.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">
-        <Search className="size-3.5" aria-hidden />
-        Deep-dive search
-      </p>
+    <section id="deep-search" aria-label="Deep-dive search" className="scroll-mt-20">
+      <h2 className="mb-3 font-display text-lg font-semibold">Ask a follow-up</h2>
       <form onSubmit={onSubmit} className="flex gap-2" role="search">
         <label htmlFor="deep-search-input" className="sr-only">
           Search any concept
@@ -78,7 +75,7 @@ export function DeepSearchPanel() {
           id="deep-search-input"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder={subject ? `Ask anything about ${subject}…` : "Search any concept…"}
+          placeholder="Type a question…"
           maxLength={200}
           autoComplete="off"
         />
@@ -89,7 +86,7 @@ export function DeepSearchPanel() {
 
       <div className="mt-4 space-y-4" aria-live="polite">
         {state.status === "idle" ? (
-          <p className="text-sm text-muted-foreground">Click any “Explore” chip in the report, or type a question.</p>
+          <p className="text-sm text-muted-foreground">Answers come with sources from Google Search.</p>
         ) : null}
         {state.status === "loading" ? (
           <div className="space-y-2" aria-busy="true">
@@ -123,22 +120,18 @@ function SearchResult({ result }: { result: DeepSearchResult }) {
     <div className="space-y-4">
       {result.answer ? (
         <div className="rounded-lg bg-muted/60 p-3">
-          <p className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
-            <Sparkles className="size-3.5 text-highlight" aria-hidden />
-            Quick answer
-          </p>
           <p className="text-sm leading-relaxed whitespace-pre-line">{result.answer}</p>
         </div>
       ) : (
         <p className="text-sm text-muted-foreground">
           {result.provider === "links"
             ? "An AI answer isn't available right now, so here are direct links to explore."
-            : "No direct answer found — try the sources below."}
+            : "No direct answer found. Try the sources below."}
         </p>
       )}
       <SourceCards sources={result.sources} label="Sources" />
       <div>
-        <p className="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">Keep exploring</p>
+        <p className="mb-2 text-sm text-muted-foreground">Look it up on</p>
         <div className="flex flex-wrap gap-2">
           {result.relatedLinks.map((l) => (
             <a

@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import type { ReportStreamState } from "@/hooks/use-report-stream";
+import type { JargonTerm } from "@/lib/schemas/report";
 import { formatDuration, hostnameOf } from "@/lib/utils";
 import { CoreBreakdown } from "./CoreBreakdown";
 import { DeepSearchPanel } from "./DeepSearchPanel";
@@ -16,6 +17,7 @@ import { ReportProviders } from "./report-context";
 import { TldrCard } from "./TldrCard";
 import { YouTubePlayerSync } from "./YouTubePlayerSync";
 
+const NO_TERMS: readonly JargonTerm[] = [];
 const KIND_ICON = { youtube: SquarePlay, web: Globe, pdf: FileText } as const;
 
 export function ReportView({
@@ -33,6 +35,8 @@ export function ReportView({
   const streaming = phase === "streaming";
   const stopped = phase === "error";
   const subject = sections.tldr?.subject ?? null;
+  const terms = sections.jargon?.terms ?? NO_TERMS;
+  const video = meta?.sourceKind === "youtube" && meta.videoId ? meta : null;
 
   return (
     <ReportProviders subject={subject}>
@@ -57,30 +61,28 @@ export function ReportView({
         ) : null}
 
         {phase === "error" && !sections.tldr ? null : (
-          <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-12">
-            <div className="min-w-0 space-y-14">
-              {meta?.sourceKind === "youtube" && meta.videoId ? (
-                <div className="lg:hidden">
-                  <YouTubePlayerSync videoId={meta.videoId} startSec={meta.startSec} title={meta.title} />
-                </div>
-              ) : null}
+          /* On phones the aside dissolves (display: contents) so the one player sits first and search last. */
+          <div className="flex flex-col gap-10 lg:grid lg:grid-cols-[minmax(0,1fr)_23rem] lg:gap-14">
+            <div className="order-2 min-w-0 space-y-12 lg:order-1">
+              {streaming && state.stageMessage ? <StageStatus message={state.stageMessage} /> : null}
               {/* Once a run has stopped, never leave skeletons for sections that won't arrive. */}
               {!stopped || sections.tldr || state.partialPitch ? (
-                <TldrCard tldr={sections.tldr} partialPitch={state.partialPitch} />
+                <TldrCard tldr={sections.tldr} partialPitch={state.partialPitch} terms={terms} />
               ) : null}
               {!stopped || sections.audio ? <ListenPanel audio={sections.audio} pending={streaming} /> : null}
-              {!stopped || sections.breakdown ? <CoreBreakdown breakdown={sections.breakdown} /> : null}
-              {sections.graph || streaming ? <KnowledgeGraph graph={sections.graph} pending={streaming} /> : null}
-              {!stopped || sections.jargon ? <JargonDecoder jargon={sections.jargon} /> : null}
+              {!stopped || sections.breakdown ? <CoreBreakdown breakdown={sections.breakdown} terms={terms} /> : null}
+              {sections.graph ? <KnowledgeGraph graph={sections.graph} /> : null}
+              {sections.jargon ? <JargonDecoder jargon={sections.jargon} /> : null}
             </div>
-            <aside className="space-y-6 lg:sticky lg:top-20 lg:self-start">
-              {meta?.sourceKind === "youtube" && meta.videoId ? (
-                <div className="hidden lg:block">
-                  <YouTubePlayerSync videoId={meta.videoId} startSec={meta.startSec} title={meta.title} />
+            <aside className="contents lg:order-2 lg:sticky lg:top-20 lg:block lg:max-h-[calc(100dvh-6rem)] lg:space-y-8 lg:self-start lg:overflow-y-auto">
+              {video?.videoId ? (
+                <div className="order-1">
+                  <YouTubePlayerSync videoId={video.videoId} startSec={video.startSec} title={video.title} />
                 </div>
               ) : null}
-              <DeepSearchPanel />
-              {streaming && state.stageMessage ? <StageStatus message={state.stageMessage} /> : null}
+              <div className="order-3">
+                <DeepSearchPanel />
+              </div>
             </aside>
           </div>
         )}
@@ -95,8 +97,11 @@ function ReportHeader({ state, onRefresh }: { state: ReportStreamState; onRefres
   const Icon = meta ? KIND_ICON[meta.sourceKind] : Globe;
 
   const copyLink = async () => {
+    if (!meta) return;
+    // Carry the source, so the link still works if the saved copy is gone.
+    const link = `${window.location.origin}/r/${meta.reportId}?u=${encodeURIComponent(meta.normalizedUrl)}`;
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      await navigator.clipboard.writeText(link);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
@@ -105,7 +110,7 @@ function ReportHeader({ state, onRefresh }: { state: ReportStreamState; onRefres
   };
 
   return (
-    <header className="mb-8 flex flex-col gap-4 border-b pb-6 pt-8 sm:pt-10">
+    <header className="flex flex-col gap-4 pt-8 pb-10 sm:pt-14">
       {meta ? (
         <>
           <div className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
@@ -118,13 +123,12 @@ function ReportHeader({ state, onRefresh }: { state: ReportStreamState; onRefres
               {hostnameOf(meta.normalizedUrl)}
             </a>
             {meta.durationSec ? <span>· {formatDuration(meta.durationSec)}</span> : null}
-            {state.cached && phase === "done" ? <Badge variant="secondary">Instant · cached</Badge> : null}
             {meta.ingestMode === "fallback" ? (
               <Badge variant="destructive">Based on the video description only</Badge>
             ) : null}
           </div>
           <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
-            <h1 className="font-serif text-3xl leading-tight tracking-tight text-balance-safe sm:text-4xl">{meta.title}</h1>
+            <h1 className="font-display text-3xl leading-[1.1] font-bold tracking-tight text-balance-safe sm:text-5xl">{meta.title}</h1>
             <div className="flex shrink-0 gap-2">
               <Button variant="outline" size="sm" onClick={copyLink} aria-label="Copy link to this report">
                 {copied ? <Check /> : <Link2 />}
@@ -158,10 +162,10 @@ function StageStatus({ message }: { message: string }) {
   }, []);
   const secs = Math.floor((now - startedAt) / 1000);
   return (
-    <div className="space-y-1 text-sm text-muted-foreground">
+    <div className="space-y-1 rounded-lg bg-muted px-4 py-3 text-sm">
       <p className="flex items-center gap-2" aria-live="polite">
         <span className="size-2 animate-pulse rounded-full bg-highlight" aria-hidden />
-        {message}
+        <span className="min-w-0">{message}</span>
         <span className="ml-auto font-mono text-xs tabular-nums">{secs}s</span>
       </p>
       {secs >= 45 ? (

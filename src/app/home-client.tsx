@@ -1,24 +1,35 @@
 "use client";
 
-import { BookA, Headphones, Network, Search } from "lucide-react";
 import { useEffect, useState } from "react";
+import { LibraryList } from "@/components/library-list";
 import { NEW_REPORT_EVENT, ReportExperience } from "@/components/report/ReportExperience";
 import { UrlInput } from "@/components/url-input";
 
-const FEATURES = [
-  { icon: Headphones, title: "Listen instead", body: "A two-minute spoken explainer, read aloud in your browser." },
-  { icon: BookA, title: "Jargon decoder", body: "Every buzzword explained in one sentence, with an analogy." },
-  { icon: Network, title: "Knowledge graph", body: "See how the key ideas connect, and tap any one to dig in." },
-  { icon: Search, title: "Deep-dive search", body: "Click any concept to keep digging, with sources." },
+/** Real sentences of the kind people get stuck on, and what they mean. */
+const TRANSLATIONS = [
+  {
+    hard: "Mitochondria generate ATP through oxidative phosphorylation.",
+    plain: "Your cells burn food with oxygen to make their own batteries.",
+  },
+  {
+    hard: "The central bank is pursuing quantitative tightening.",
+    plain: "The bank is taking money out of circulation to slow prices.",
+  },
+  {
+    hard: "The transformer attends over all tokens in parallel.",
+    plain: "The AI reads the whole sentence at once, not word by word.",
+  },
 ];
 
 const EXAMPLES = [
-  "https://en.wikipedia.org/wiki/Transformer_(deep_learning_architecture)",
-  "https://arxiv.org/pdf/1706.03762",
+  { label: "What is a neural network?", url: "https://www.youtube.com/watch?v=aircAruvnKk" },
+  { label: "Photosynthesis", url: "https://en.wikipedia.org/wiki/Photosynthesis" },
+  { label: "Attention Is All You Need", url: "https://arxiv.org/pdf/1706.03762" },
 ];
 
 export function HomeClient() {
   const [submission, setSubmission] = useState<{ url: string; n: number } | null>(null);
+  const submit = (url: string) => setSubmission({ url, n: Date.now() });
 
   useEffect(() => {
     const reset = () => {
@@ -30,41 +41,48 @@ export function HomeClient() {
     return () => window.removeEventListener(NEW_REPORT_EVENT, reset);
   }, []);
 
-  if (submission) {
-    return <ReportExperience key={submission.n} mode="stream" url={submission.url} />;
-  }
+  if (submission) return <ReportExperience key={submission.n} mode="stream" url={submission.url} />;
 
   return (
-    <div className="mx-auto flex w-full max-w-3xl flex-col items-center px-4 pt-[12vh] pb-24 sm:px-6">
-      <p className="mb-4 rounded-full border px-3 py-1 text-xs text-muted-foreground">YouTube · articles · papers · docs · threads</p>
-      <h1 className="text-center font-serif text-4xl leading-[1.1] tracking-tight text-balance-safe sm:text-6xl">
-        Understand anything, <span className="text-highlight">in plain English.</span>
-      </h1>
-      <p className="mt-5 max-w-xl text-center text-lg leading-relaxed text-muted-foreground">
-        Paste a link. Get the 30-second version, a two-minute listen, what it really says, and how the ideas connect.
-      </p>
-      <div className="mt-10 w-full">
-        <UrlInput autoFocus onSubmit={(url) => setSubmission({ url, n: Date.now() })} />
+    <div className="mx-auto w-full max-w-6xl px-4 pb-16 sm:px-6">
+      <div className="max-w-4xl pt-12 pb-16 sm:pt-20">
+        <h1 className="sr-only">Any video, article or paper, in plain English</h1>
+        <Translator />
+        <div className="mt-10 max-w-2xl">
+          <UrlInput autoFocus onSubmit={submit} />
+          <p className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-sm text-muted-foreground">
+            <span>Or try</span>
+            {EXAMPLES.map((ex) => (
+              <button key={ex.url} type="button" onClick={() => submit(ex.url)} className="text-foreground underline decoration-input underline-offset-4 hover:decoration-foreground">
+                {ex.label}
+              </button>
+            ))}
+          </p>
+        </div>
       </div>
-      <div className="mt-4 flex flex-wrap justify-center gap-2 text-xs text-muted-foreground">
-        <span>Try:</span>
-        {EXAMPLES.map((ex) => (
-          <button key={ex} type="button" onClick={() => setSubmission({ url: ex, n: Date.now() })} className="max-w-[18rem] truncate underline-offset-4 hover:text-foreground hover:underline">
-            {ex.replace(/^https:\/\/(www\.)?/, "")}
-          </button>
-        ))}
-      </div>
-      <ul className="mt-20 grid w-full gap-6 sm:grid-cols-2">
-        {FEATURES.map((f) => (
-          <li key={f.title} className="flex gap-3">
-            <f.icon className="mt-0.5 size-5 shrink-0 text-highlight" aria-hidden />
-            <div>
-              <p className="font-medium">{f.title}</p>
-              <p className="text-sm leading-relaxed text-muted-foreground">{f.body}</p>
-            </div>
-          </li>
-        ))}
-      </ul>
+      <LibraryList />
+    </div>
+  );
+}
+
+function Translator() {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const id = setInterval(() => setI((n) => (n + 1) % TRANSLATIONS.length), 6500);
+    return () => clearInterval(id);
+  }, []);
+  return (
+    // Every pair occupies the same cell, so the input below never moves.
+    <div className="grid">
+      {TRANSLATIONS.map((t, n) => (
+        <div key={t.hard} aria-hidden={n !== i} className={`col-start-1 row-start-1 ${n === i ? "" : "invisible"}`}>
+          <p className="text-lg text-muted-foreground sm:text-xl">{t.hard}</p>
+          <p className="mt-3 font-display text-4xl leading-[1.15] font-bold tracking-tight sm:text-6xl">
+            <span className={`marked ${n === i ? "marked-draw" : ""}`}>{t.plain}</span>
+          </p>
+        </div>
+      ))}
     </div>
   );
 }
