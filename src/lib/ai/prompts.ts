@@ -13,7 +13,7 @@ export const StageAOutputSchema = z.object({
     "The single core subject of the source in 2-8 words, e.g. 'Large language model reasoning'. Written FIRST.",
   ),
   pitch: text(700, 20).describe(
-    "The 30-second plain-English pitch. Zero jargon. Explain it like a sharp friend at a coffee shop, 3-5 sentences.",
+    "The 30-second version, 3-5 sentences, zero jargon. The FIRST sentence is highlighted on the page, so it must be the single main point or finding itself, stated as a complete fact in under 25 words. Never open with a question, 'imagine', 'have you ever' or 'this video/article explains'. Tell the reader what is true, not what the source covers.",
   ),
   whyItMatters: text(300).describe("One or two sentences on why an ordinary person should care."),
   sections: list(

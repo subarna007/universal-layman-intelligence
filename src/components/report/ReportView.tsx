@@ -145,7 +145,6 @@ function ReportHeader({ state, onRefresh }: { state: ReportStreamState; onRefres
         <div className="space-y-3" aria-busy="true" aria-label="Loading source">
           <Skeleton className="h-5 w-48" />
           <Skeleton className="h-10 w-3/4" />
-          <p className="text-sm text-muted-foreground" aria-live="polite">{state.stageMessage ?? "Fetching the source…"}</p>
         </div>
       )}
     </header>
