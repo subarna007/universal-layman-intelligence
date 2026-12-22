@@ -31,6 +31,8 @@ const ServerEnvSchema = z.object({
   // If the current model is still quiet after this long, start the next one alongside it.
   TEXT_HEDGE_MS: intWithDefault(10_000),
   VIDEO_HEDGE_MS: intWithDefault(14_000),
+  /** A model that stops mid-answer for this long is dropped for the next one. */
+  STREAM_STALL_MS: intWithDefault(12_000),
   // Hard ceiling for one Stage A call once it is writing.
   GEMINI_CALL_TIMEOUT_MS: intWithDefault(120_000),
   GEMINI_STRUCTURE_MODEL: z.preprocess(emptyToUndefined, z.string().default("gemini-3.5-flash-lite")),

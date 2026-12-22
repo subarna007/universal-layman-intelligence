@@ -47,7 +47,7 @@ flowchart LR
 1. **YouTube is transcript-first.** Captions are fetched in parallel with the video details (Supadata if `SUPADATA_API_KEY` is set, then YouTube's own caption tracks) and sent to Gemini as timestamped text, which typically finishes in a few seconds. Only videos without captions are watched natively (static sampling, agentic for long videos, low media resolution).
 2. One Gemini call reads the source and streams back a single JSON report: TL;DR, timestamped breakdown, jargon, a concept graph and a ~300-word audio script.
 3. The TL;DR streams onto the page while it is written; the other sections are validated and sent when the call ends. A malformed graph or audio script is dropped, never fatal.
-4. **No silent waits.** A busy (429/5xx) model is swapped for the next one in `GEMINI_FALLBACK_MODELS` straight away. A model that stays quiet for 10 s (text) or 14 s (video) gets a second model started beside it, and whichever writes first wins. Every switch is shown live. The browser retries brief overloads by itself (8 s, then 20 s).
+4. **No silent waits.** A busy (429/5xx) model is swapped for the next one in `GEMINI_FALLBACK_MODELS` straight away. A model that stays quiet for 10 s (text) or 14 s (video) gets a second model started beside it, and whichever writes first wins. One that goes silent halfway through is replaced after 12 s. Every switch is shown live. The browser retries brief overloads by itself (8 s, then 20 s).
 5. **Your library stays in your browser.** Finished reports are kept in `localStorage`, so they survive deploys and need no account.
 6. Every stream ends with a `done` or `error` event, and the browser treats 45 s of silence (heartbeats included) as a dead connection, so the UI never stays stuck loading.
 7. **Listen** uses the browser's built-in speech (Web Speech API): instant, free, no audio files or extra API calls.
@@ -88,6 +88,7 @@ Only `GEMINI_API_KEY` is required. Everything is validated at startup by `src/li
 | `GEMINI_VIDEO_MODEL` | `gemini-3.5-flash-lite` | Model that watches YouTube videos. Flash-Lite is the fastest. |
 | `GEMINI_TEXT_MODEL` | `gemini-3.5-flash-lite` | Articles, PDFs and search answers. |
 | `TEXT_HEDGE_MS` / `VIDEO_HEDGE_MS` | `10000` / `14000` | Start a second model alongside one that has been quiet this long. |
+| `STREAM_STALL_MS` | `12000` | A model that stops mid-answer for this long is replaced. |
 | `GEMINI_FALLBACK_MODELS` | `gemini-4-hydrogen,gemini-3.8-flash` | Tried in order when a model is busy (429/5xx) or slow to start. Must support YouTube video. |
 | `TEXT_ATTEMPT_TIMEOUT_MS` / `VIDEO_ATTEMPT_TIMEOUT_MS` | `25000` / `45000` | A model that hasn't started writing by then is dropped for the next one. |
 | `SUPADATA_API_KEY` | — | Recommended. Cloud-reliable YouTube captions for the fast transcript path (`TRANSCRIPT_API_KEY` is an alias). |

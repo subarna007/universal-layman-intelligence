@@ -204,9 +204,9 @@ export class GeminiProvider implements AIProvider {
    * - The first model starts at once. If it is busy, the next starts
    *   immediately; if it is merely quiet for `hedgeAfterMs`, the next starts
    *   alongside it. Whichever writes first wins and the rest are cancelled.
-   * - If the winner breaks off, the remaining models are still tried and the
+   * - If the winner breaks off or goes silent, the remaining models are still tried and the
    *   summary on screen is rewritten.
-   * - After the whole chain has been busy once, it gets one more pass.
+   * - After the whole chain has been busy, it gets two more passes with growing pauses.
    */
   private async streamStageA(opts: {
     model: string;
@@ -223,7 +223,7 @@ export class GeminiProvider implements AIProvider {
     const ai = getGemini();
     const contents: Content[] = [{ role: "user", parts: opts.parts }];
     const chain = modelChain(opts.model, this.env.GEMINI_FALLBACK_MODELS);
-    const queue = [...chain, ...chain];
+    const queue = [...chain, ...chain, ...chain];
     const live = new Map<number, AbortController>();
     /** Attempt currently allowed to write to the page. */
     let writer: number | null = null;
@@ -233,7 +233,8 @@ export class GeminiProvider implements AIProvider {
       let last: GenerateContentResponse | undefined;
       let subjectSent = false;
       let pitchLen = 0;
-      const quiet = setTimeout(() => control.abort(new AttemptTimeoutError(model)), opts.firstOutputCapMs);
+      const giveUp = () => control.abort(new AttemptTimeoutError(model));
+      let quiet = setTimeout(giveUp, opts.firstOutputCapMs);
       try {
         const stream = await ai.models.generateContentStream({
           model,
@@ -252,7 +253,9 @@ export class GeminiProvider implements AIProvider {
           last = chunk;
           const piece = responseText(chunk);
           if (!piece) continue;
+          // A model can also go silent halfway through an answer.
           clearTimeout(quiet);
+          quiet = setTimeout(giveUp, this.env.STREAM_STALL_MS);
           if (writer === null) {
             writer = id;
             for (const [other, c] of live) if (other !== id) c.abort(new AttemptCancelledError());
@@ -342,7 +345,7 @@ export class GeminiProvider implements AIProvider {
             if (!next) return finish(() => reject(lastError));
             cb.onStatus?.(`${modelLabel(model)} is busy. Switching to ${modelLabel(next)}…`);
             if (nextId < chain.length) launch();
-            else pause = setTimeout(launch, 2_000);
+            else pause = setTimeout(launch, nextId % chain.length === 0 ? (nextId / chain.length) * 2_500 : 0);
           },
         );
       };

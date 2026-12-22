@@ -3,7 +3,7 @@ import type * as GeminiClient from "@/lib/ai/gemini/client";
 import { resetEnvCache } from "@/lib/env";
 import { stageAFixture } from "./fixtures";
 
-type Behaviour = "ok" | "busy" | "busy-in-stream" | "breaks-off" | "slow" | "hang";
+type Behaviour = "ok" | "busy" | "busy-in-stream" | "breaks-off" | "slow" | "hang" | "stalls";
 const behaviours = new Map<string, Behaviour[]>();
 const calls: { model: string; hasTranscript: boolean; hasVideo: boolean }[] = [];
 
@@ -39,8 +39,9 @@ vi.mock("@/lib/ai/gemini/client", async (importOriginal) => {
               yield { candidates: [{ content: { parts: [{ text: JSON.stringify(stageAFixture) }] } }] };
             })();
           }
-          if (b === "hang") {
+          if (b === "hang" || b === "stalls") {
             return (async function* () {
+              if (b === "stalls") yield { candidates: [{ content: { parts: [{ text: '{"subject":"Half a thought","pitch":"It star' }] } }] };
               await new Promise((_, reject) =>
                 params.config.abortSignal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))),
               );
@@ -77,6 +78,7 @@ beforeEach(() => {
     GEMINI_VIDEO_MODEL: "lite",
     GEMINI_FALLBACK_MODELS: "hydrogen,flash",
     TEXT_HEDGE_MS: "20",
+    STREAM_STALL_MS: "60",
     VIDEO_HEDGE_MS: "20",
     TEXT_ATTEMPT_TIMEOUT_MS: "60",
     VIDEO_ATTEMPT_TIMEOUT_MS: "60",
@@ -129,6 +131,13 @@ describe("Gemini provider: transcript-first and model switching", () => {
     expect(result.output.subject).toBe(stageAFixture.subject);
   });
 
+  it("replaces a model that goes silent halfway through (the live TED failure)", async () => {
+    behaviours.set("lite", ["stalls"]);
+    const { result } = await run("[00:00] hello");
+    expect(result.modelId).toBe("hydrogen");
+    expect(result.output.subject).toBe(stageAFixture.subject);
+  });
+
   it("starts a second model alongside a quiet one; first to write wins", async () => {
     behaviours.set("lite", ["slow"]);
     const { result, statuses } = await run("[00:00] hello");
@@ -146,7 +155,7 @@ describe("Gemini provider: transcript-first and model switching", () => {
   it("gives a clear retryable error when every model stays busy", async () => {
     for (const m of ["lite", "hydrogen", "flash"]) behaviours.set(m, ["busy"]);
     await expect(run("[00:00] hello")).rejects.toMatchObject({ code: "AI_FAILED", retryable: true });
-  }, 15000);
+  }, 20000);
 });
 
 describe("model helpers", () => {

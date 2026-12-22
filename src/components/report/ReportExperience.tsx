@@ -16,7 +16,7 @@ const AUTO_RETRY_DELAYS = [8, 20];
 /** Errors that usually clear up on their own within seconds. */
 export function isTransient(code: string, retryAfterSec: number | undefined): boolean {
   if (code === "AI_FAILED" && retryAfterSec !== undefined) return true; // overloaded / busy
-  return code === "STREAM_STALLED" || code === "STREAM_INTERRUPTED" || code === "NETWORK_ERROR";
+  return code === "IN_PROGRESS" || code === "STREAM_STALLED" || code === "STREAM_INTERRUPTED" || code === "NETWORK_ERROR";
 }
 
 type Props =
